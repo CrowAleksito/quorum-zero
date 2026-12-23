@@ -1,0 +1,29 @@
+{
+  "name": "quorum-zero-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QuorumZero — Anonymous ZK Groth16 (BN254) + On-Chain Poseidon Merkle Governance & SEP-41 Grant Execution on Stellar Soroban Protocol 30",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "circuit:build": "node scripts/build-circuit.mjs",
+    "contract:test": "cargo test --manifest-path Cargo.toml",
+    "sdk:build": "pnpm --filter @quorum-zero/sdk build",
+    "sdk:test": "pnpm --filter @quorum-zero/sdk test",
+    "web:dev": "pnpm --filter @quorum-zero/web dev",
+    "web:build": "pnpm --filter @quorum-zero/web build",
+    "typecheck": "pnpm -r typecheck",
+    "deploy:testnet": "node scripts/deploy-testnet.mjs"
+  },
+  "devDependencies": {
+    "@stellar/stellar-sdk": "^14.6.1",
+    "@types/node": "^22.13.10",
+    "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
+    "snarkjs": "^0.7.5",
+    "typescript": "^5.8.2"
+  }
+}

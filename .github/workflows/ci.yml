@@ -1,0 +1,47 @@
+name: CI — Contract, SDK & Web
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  soroban-contract:
+    name: Soroban Protocol 30 Contract (Rust & Clippy & Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit & E2E Groth16 + Poseidon tests
+        run: cargo test --locked --all-targets
+      - name: Build release WASM (< 64 KB check)
+        run: |
+          cargo build --target wasm32v1-none --release
+          SIZE=$(wc -c < target/wasm32v1-none/release/quorum_zero.wasm)
+          echo "WASM size: ${SIZE} bytes"
+          test "${SIZE}" -lt 65536
+
+  sdk-and-web:
+    name: TypeScript SDK & Vite Production Web App
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm sdk:test
+      - run: pnpm typecheck
+      - run: pnpm web:build

@@ -1,0 +1,31 @@
+{
+  "name": "@quorum-zero/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK & Browser/Node Groth16 Prover for QuorumZero Anonymous Governance on Stellar Soroban Protocol 30",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "pnpm run build && tsc -p tsconfig.test.json && node --test dist-test/test/sdk.test.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^14.6.1",
+    "circomlibjs": "^0.1.7",
+    "snarkjs": "^0.7.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}

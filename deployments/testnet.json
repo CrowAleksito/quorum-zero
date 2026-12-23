@@ -1,0 +1,41 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "protocolVersion": 30,
+  "contractId": "CBJSDKIFG67HEBXXSVCT3Z2WOHTATTGYB36WZYYCANRYFEFDQJ6LUQTY",
+  "tokenSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "domainId": 20261229,
+  "wasmHash": "2fb90e87c17a86fab1d5e0c4111d055e64b0f332e31a07a0e3aab385fc197cd7",
+  "wasmSizeBytes": 44074,
+  "deployedAt": "2026-12-23T04:43:57.961Z",
+  "onChainStateSnapshot": {
+    "memberCount": 3,
+    "merkleRootHex": "0x0bdc4e717855b0563d360fd596a25865dc210ffcf807134d6acb079ea0103625",
+    "proposal1NullifierHex": "0x1d9de2873a009df18cc733f3cb909859f97eecc09ab12ef20bf2380774c07c08",
+    "treasuryTotalXlm": 2250,
+    "treasuryReservedXlm": 1000,
+    "treasuryAvailableXlm": 1250
+  },
+  "accounts": {
+    "admin": "GDMADJNZPR7DRNESMP2QCY6ZPZFQ3CUFCDK2KD3BBL4Y6IH75JXXX76R",
+    "memberA": "GDV6DICT4F24OFETE5M4AMAGYTB33CFIMKLHMLKF2XZTAHESWPVQXOIV",
+    "memberB": "GAISLJ63HYUVQMNCWDCWC2J62MJGFUUNV3XL3QP3HV7EDTFP46K3WXN7",
+    "memberC": "GAOGOZAPPRWM6IIO2PCDJJVCDY4XVSK2U5JFIEP2YZCXYYCEYXXVRVXQ",
+    "ephemeralBurner": "GA3FEC6AU3SCTNQM4R6HA4FGZ5MGHFXK6QMSTBGCODZYAVRAKOJAZAG6",
+    "grantRecipient": "GDFAGBYMCZFUVIIBQNH5NUDULUG6BRW2GRRQLHMF7ZTUKK2R5WJUC4IP"
+  },
+  "transactions": {
+    "uploadWasm": "ec4e218249c326f72440b59e4fe13a0797b5afe171223c683ea6db11b5ee950b",
+    "deployContract": "546b224109c4f23a0dc423b801a3b712281c0777ed15913de8b034824bed8ca1",
+    "fundTreasury": "cfb2e2fe90ffbd7731d5f6d46efd987e249f6d8f26f552d8220ac73267f0b1c4",
+    "registerMemberA": "3c910e07efa0d6d7d517f861514e3c53355682f9b9852b1a1f7c849ef8e7a93e",
+    "registerMemberB": "76162802f19d52f79dd61cca865e1073871a2bcf8affad300ef0f3c3a848619d",
+    "registerMemberC": "f4a4086c09637d493c764506ef3380242435b6cdaeed8a034567e891c5f755c8",
+    "createProposal1": "cb5369441da95b0f3f23cb2b1e3e6eac7ffdbdec50ef6265c9f35bee08130b62",
+    "anonymousZkVoteProposal1": "f2a7e6768fa9c98d2a79cdce851f0546cb52cf17581528e99e36d56013d3d509",
+    "finalizeGrantProposal1": "d96ce02b683c98c7b7f81a369b349e082c85ce8300ae8250c23d5cf2934eb7d5",
+    "createActiveProposal2": "b308bf7d9da5a40f5154cc45832092cd02f5bfb9825274ce344688976ca3624c",
+    "createActiveProposal3": "fb94c7c0cdd3ec9468e1b329849f4b40ef89184127ec43b8d51ea5e28b5d6791"
+  }
+}

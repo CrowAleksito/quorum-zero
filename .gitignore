@@ -1,0 +1,22 @@
+# Rust / Soroban
+target/
+**/*.rs.bk
+
+# Node / PNPM
+node_modules/
+dist/
+dist-test/
+*.tsbuildinfo
+
+# Circom intermediate build caches (ptau & intermediate zkeys)
+circuits/ptau/
+circuits/artifacts/*.r1cs
+circuits/artifacts/*.sym
+circuits/artifacts/*_0000.zkey
+circuits/artifacts/quorum_vote_js/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+deployments/.secrets.json
