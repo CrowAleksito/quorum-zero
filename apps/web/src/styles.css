@@ -1,121 +1,66 @@
 /* ==========================================================================
-   QuorumZero — Stellar Editorial & Soroban Protocol 30 Design System
-   Inspired by stellar.org ("Where blockchain meets the real world") & SDS
+   QuorumZero — Clean Stellar Light Design System (Single Unified Typeface)
    ========================================================================== */
 
-:root,
-[data-theme="dark"] {
-  --bg-canvas: #0b0b0d;
-  --bg-grid-line: rgba(255, 255, 255, 0.035);
-  --bg-surface: #121215;
-  --bg-surface-2: #18181c;
-  --bg-surface-3: #202026;
-  --bg-code: #08080a;
-  --bg-hero-glow: radial-gradient(
-      ellipse 60% 48% at 82% 0%,
-      rgba(253, 218, 36, 0.11),
-      transparent 70%
-    ),
-    radial-gradient(
-      ellipse 50% 40% at 14% 8%,
-      rgba(124, 102, 220, 0.12),
-      transparent 68%
-    );
-
-  --border-hairline: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.2);
-  --border-gold: rgba(253, 218, 36, 0.48);
-  --border-lilac: rgba(124, 102, 220, 0.45);
-
-  --text-primary: #f6f5f0;
-  --text-secondary: #a6a6b0;
-  --text-muted: #6e6e7a;
-  --text-on-gold: #0b0b0d;
-
-  /* Authentic Stellar Brand & Soroban SDS Accents */
-  --stellar-gold: #fdda24;
-  --stellar-gold-hover: #ffe44d;
-  --stellar-gold-soft: rgba(253, 218, 36, 0.12);
-  --stellar-gold-text: #fdda24;
-
-  --soroban-lilac: #8e78f0;
-  --soroban-lilac-soft: rgba(124, 102, 220, 0.15);
-
-  --status-emerald: #3dd68c;
-  --status-emerald-soft: rgba(48, 164, 108, 0.15);
-  --status-emerald-border: rgba(61, 214, 140, 0.36);
-
-  --status-amber: #ffb224;
-  --status-amber-soft: rgba(255, 178, 36, 0.14);
-  --status-amber-border: rgba(255, 178, 36, 0.38);
-
-  --status-crimson: #ff6369;
-  --status-crimson-soft: rgba(229, 72, 77, 0.12);
-  --status-crimson-border: rgba(229, 72, 77, 0.36);
-
-  --shadow-card: 0 18px 42px -18px rgba(0, 0, 0, 0.65);
-  --shadow-gold: 0 0 0 1px rgba(253, 218, 36, 0.25),
-    0 12px 30px -10px rgba(253, 218, 36, 0.22);
-}
-
-[data-theme="light"] {
-  --bg-canvas: #f5f4ef;
-  --bg-grid-line: rgba(15, 15, 16, 0.048);
+:root {
+  --bg-canvas: #f6f5f0;
+  --bg-grid-line: rgba(15, 15, 16, 0.045);
   --bg-surface: #ffffff;
-  --bg-surface-2: #efede6;
-  --bg-surface-3: #e5e2d9;
+  --bg-surface-2: #f1efe8;
+  --bg-surface-3: #e6e3da;
   --bg-code: #f8f7f3;
   --bg-hero-glow: radial-gradient(
       ellipse 58% 44% at 84% 0%,
-      rgba(253, 218, 36, 0.26),
+      rgba(253, 218, 36, 0.24),
       transparent 70%
     ),
     radial-gradient(
       ellipse 45% 36% at 10% 4%,
-      rgba(110, 86, 207, 0.1),
+      rgba(110, 86, 207, 0.08),
       transparent 68%
     );
 
-  --border-hairline: rgba(15, 15, 16, 0.12);
-  --border-strong: rgba(15, 15, 16, 0.26);
+  --border-hairline: rgba(15, 15, 16, 0.11);
+  --border-strong: rgba(15, 15, 16, 0.24);
   --border-gold: #d4b100;
-  --border-lilac: rgba(110, 86, 207, 0.42);
+  --border-lilac: rgba(110, 86, 207, 0.38);
 
   --text-primary: #0f0f10;
   --text-secondary: #4a4a52;
-  --text-muted: #71717a;
+  --text-muted: #6e6e77;
   --text-on-gold: #0f0f10;
 
+  /* Authentic Stellar Brand & Soroban SDS Accents */
   --stellar-gold: #fdda24;
   --stellar-gold-hover: #f5ce0b;
   --stellar-gold-soft: rgba(253, 218, 36, 0.28);
-  --stellar-gold-text: #856d00;
+  --stellar-gold-text: #7a6300;
 
-  --soroban-lilac: #6e56cf;
-  --soroban-lilac-soft: rgba(110, 86, 207, 0.11);
+  --soroban-lilac: #5b43c6;
+  --soroban-lilac-soft: rgba(110, 86, 207, 0.1);
 
   --status-emerald: #18794e;
   --status-emerald-soft: rgba(48, 164, 108, 0.12);
-  --status-emerald-border: rgba(24, 121, 78, 0.32);
+  --status-emerald-border: rgba(24, 121, 78, 0.3);
 
-  --status-amber: #ad5700;
+  --status-amber: #a35200;
   --status-amber-soft: rgba(255, 178, 36, 0.18);
-  --status-amber-border: rgba(173, 87, 0, 0.32);
+  --status-amber-border: rgba(163, 82, 0, 0.3);
 
-  --status-crimson: #cd2b31;
+  --status-crimson: #c6282e;
   --status-crimson-soft: rgba(229, 72, 77, 0.09);
-  --status-crimson-border: rgba(205, 43, 49, 0.3);
+  --status-crimson-border: rgba(198, 40, 46, 0.28);
 
-  --shadow-card: 0 12px 32px -16px rgba(15, 15, 16, 0.1);
-  --shadow-gold: 0 0 0 1px rgba(15, 15, 16, 0.9),
-    0 10px 24px -10px rgba(15, 15, 16, 0.18);
-}
+  --shadow-card: 0 10px 28px -16px rgba(15, 15, 16, 0.09);
+  --shadow-gold: 0 0 0 1px rgba(15, 15, 16, 0.85),
+    0 8px 20px -10px rgba(15, 15, 16, 0.16);
 
-:root {
-  --font-display: "Space Grotesk", "Inter", -apple-system, sans-serif;
-  --font-serif: "Instrument Serif", Georgia, serif;
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  /* Single clean typeface across the entire interface */
+  --font-base: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    sans-serif;
+  --font-display: var(--font-base);
+  --font-sans: var(--font-base);
+  --font-mono: var(--font-base);
 }
 
 *,
@@ -143,11 +88,9 @@ body {
     64px 64px;
   background-repeat: no-repeat, no-repeat, repeat, repeat;
   color: var(--text-primary);
-  font-family: var(--font-sans);
+  font-family: var(--font-base);
+  font-variant-numeric: tabular-nums;
   line-height: 1.55;
-  transition:
-    background-color 0.22s ease,
-    color 0.22s ease;
 }
 
 a {
@@ -169,19 +112,21 @@ a {
 
 .ext-link:hover {
   color: var(--stellar-gold-text);
-  border-bottom-color: var(--stellar-gold);
+  border-bottom-color: var(--border-gold);
 }
 
 code {
-  font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-family: var(--font-base);
+  font-weight: 500;
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--bg-surface-2);
   border: 1px solid var(--border-hairline);
 }
 
-/* --- Top Architectural Navigation Bar --- */
+/* --- Top Navigation Bar --- */
 
 .topbar-wrap {
   position: sticky;
@@ -189,7 +134,7 @@ code {
   z-index: 40;
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  background: color-mix(in srgb, var(--bg-canvas) 84%, transparent);
+  background: rgba(246, 245, 240, 0.88);
   border-bottom: 1px solid var(--border-hairline);
 }
 
@@ -234,10 +179,9 @@ code {
 }
 
 .brand-wordmark {
-  font-family: var(--font-display);
   font-size: 19px;
   font-weight: 700;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   margin: 0;
 }
 
@@ -247,12 +191,11 @@ code {
   gap: 7px;
   padding: 3px 10px;
   border-radius: 999px;
-  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
-  background: var(--bg-surface-2);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   color: var(--text-secondary);
 }
@@ -279,8 +222,6 @@ code {
 .brand-caption {
   font-size: 12px;
   color: var(--text-muted);
-  font-family: var(--font-mono);
-  letter-spacing: 0.01em;
 }
 
 .wallet-controls {
@@ -290,7 +231,7 @@ code {
   gap: 8px;
 }
 
-/* --- App Container & Editorial Hero --- */
+/* --- App Container & Clean Stellar Hero --- */
 
 .app-shell {
   max-width: 1320px;
@@ -331,10 +272,9 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.11em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--stellar-gold-text);
   margin-bottom: 12px;
@@ -344,37 +284,31 @@ code {
   width: 8px;
   height: 8px;
   background: var(--stellar-gold);
+  border: 1px solid var(--border-gold);
   display: inline-block;
 }
 
 .hero-headline {
   margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(28px, 3.3vw, 42px);
+  font-size: clamp(26px, 3vw, 38px);
   font-weight: 700;
-  line-height: 1.08;
-  letter-spacing: -0.035em;
+  font-style: normal;
+  line-height: 1.14;
+  letter-spacing: -0.03em;
   color: var(--text-primary);
 }
 
-.hero-serif-accent {
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-weight: 400;
-  font-size: 1.12em;
-  letter-spacing: -0.01em;
-  padding: 0 4px;
-  background: linear-gradient(
-    transparent 62%,
-    var(--stellar-gold-soft) 62%,
-    var(--stellar-gold-soft) 92%,
-    transparent 92%
-  );
+.hero-highlight {
+  font-style: normal;
+  font-weight: 700;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--stellar-gold-soft);
 }
 
 .hero-lead {
   margin: 14px 0 0;
-  max-width: 62ch;
+  max-width: 64ch;
   font-size: 14.5px;
   color: var(--text-secondary);
   line-height: 1.62;
@@ -391,8 +325,7 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 5px 11px;
   border-radius: 6px;
   background: var(--bg-surface-2);
@@ -405,7 +338,7 @@ code {
   font-weight: 600;
 }
 
-/* Right side of Hero: How It Works Architectural Mini-Blueprint */
+/* Right side of Hero: Protocol Flow Blueprint */
 .hero-blueprint {
   background: var(--bg-surface-2);
   border: 1px solid var(--border-hairline);
@@ -421,9 +354,9 @@ code {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.09em;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-muted);
   padding-bottom: 10px;
@@ -432,7 +365,7 @@ code {
 
 .blueprint-flow {
   display: grid;
-  gap: 9px;
+  gap: 10px;
 }
 
 .blueprint-node {
@@ -444,13 +377,12 @@ code {
 }
 
 .blueprint-idx {
-  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
-  color: var(--stellar-gold-text);
-  background: var(--stellar-gold-soft);
+  font-weight: 700;
+  color: var(--text-on-gold);
+  background: var(--stellar-gold);
   border: 1px solid var(--border-gold);
-  border-radius: 4px;
+  border-radius: 5px;
   text-align: center;
   padding: 1px 0;
 }
@@ -464,7 +396,6 @@ code {
   display: block;
   font-size: 11.5px;
   color: var(--text-muted);
-  font-family: var(--font-mono);
 }
 
 @media (max-width: 960px) {
@@ -482,6 +413,7 @@ code {
   border: 1px solid var(--border-hairline);
   border-radius: 16px;
   background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
   margin-bottom: 24px;
 }
@@ -504,10 +436,9 @@ code {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.06em;
   color: var(--text-muted);
   font-weight: 600;
 }
@@ -518,8 +449,7 @@ code {
 }
 
 .metric-figure {
-  font-family: var(--font-display);
-  font-size: 23px;
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
@@ -528,14 +458,12 @@ code {
 }
 
 .metric-figure.mono {
-  font-family: var(--font-mono);
-  font-size: 16.5px;
-  letter-spacing: -0.01em;
+  font-size: 17px;
+  letter-spacing: -0.015em;
 }
 
 .metric-meta {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -566,7 +494,7 @@ code {
   }
 }
 
-/* --- Segmented Architectural Workspace Tabs --- */
+/* --- Segmented Workspace Tabs --- */
 
 .workspace-bar {
   display: flex;
@@ -585,13 +513,14 @@ code {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 12px;
+  box-shadow: var(--shadow-card);
 }
 
 .tab-btn {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-family: var(--font-sans);
+  font-family: var(--font-base);
   font-size: 13px;
   font-weight: 600;
   padding: 9px 16px;
@@ -609,8 +538,8 @@ code {
 }
 
 .tab-num {
-  font-family: var(--font-mono);
   font-size: 11px;
+  font-weight: 700;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--bg-surface-2);
@@ -621,30 +550,28 @@ code {
   background: var(--bg-surface-2);
   color: var(--text-primary);
   border-color: var(--border-strong);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
 
 .tab-btn.active .tab-num {
   background: var(--stellar-gold);
   color: var(--text-on-gold);
-  font-weight: 700;
 }
 
-/* --- Buttons (Stellar High-Contrast Gold + Crisp Neutral Secondary) --- */
+/* --- Buttons --- */
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-family: var(--font-sans);
+  font-family: var(--font-base);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.005em;
   padding: 9px 16px;
   border-radius: 9px;
   border: 1px solid var(--border-hairline);
-  background: var(--bg-surface-2);
+  background: var(--bg-surface);
   color: var(--text-primary);
   cursor: pointer;
   transition:
@@ -655,7 +582,7 @@ code {
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--bg-surface-3);
+  background: var(--bg-surface-2);
   border-color: var(--border-strong);
 }
 
@@ -668,29 +595,27 @@ code {
   cursor: not-allowed;
 }
 
-/* Stellar Signature Gold Primary CTA */
 .btn-stellar {
   background: var(--stellar-gold);
-  border-color: #e5c317;
+  border-color: var(--border-gold);
   color: var(--text-on-gold);
   font-weight: 700;
 }
 
 .btn-stellar:hover:not(:disabled) {
   background: var(--stellar-gold-hover);
-  border-color: var(--stellar-gold);
+  border-color: var(--text-primary);
   box-shadow: var(--shadow-gold);
 }
 
-/* Soroban Lilac Technical Action */
 .btn-soroban {
   background: var(--soroban-lilac-soft);
   border-color: var(--border-lilac);
-  color: var(--text-primary);
+  color: var(--soroban-lilac);
 }
 
 .btn-soroban:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--soroban-lilac) 26%, transparent);
+  background: rgba(110, 86, 207, 0.16);
   border-color: var(--soroban-lilac);
 }
 
@@ -701,7 +626,7 @@ code {
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--status-crimson) 20%, transparent);
+  background: rgba(198, 40, 46, 0.15);
   border-color: var(--status-crimson);
 }
 
@@ -709,13 +634,6 @@ code {
   padding: 6px 12px;
   font-size: 12px;
   border-radius: 7px;
-}
-
-.btn-icon {
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border-radius: 8px;
 }
 
 /* --- Panels & Cards --- */
@@ -744,10 +662,9 @@ code {
 }
 
 .section-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--stellar-gold-text);
   margin-bottom: 4px;
@@ -755,10 +672,9 @@ code {
 
 .card-title {
   margin: 0;
-  font-family: var(--font-display);
   font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
 }
 
 .card-desc {
@@ -768,7 +684,7 @@ code {
   max-width: 72ch;
 }
 
-/* --- Interactive 4-Stage Pipeline Stepper (Judge Sandbox) --- */
+/* --- Interactive 4-Stage Pipeline Stepper --- */
 
 .pipeline-ribbon {
   display: grid;
@@ -787,7 +703,8 @@ code {
   gap: 10px;
   padding: 6px 10px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--text-muted);
   border: 1px solid transparent;
 }
@@ -805,7 +722,6 @@ code {
 }
 
 .pipeline-pill-num {
-  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
   width: 22px;
@@ -820,11 +736,11 @@ code {
 
 .pipeline-pill.complete .pipeline-pill-num {
   background: var(--status-emerald);
-  color: #09140e;
+  color: #ffffff;
 }
 
 .pipeline-pill.active-run {
-  color: var(--stellar-gold-text);
+  color: var(--text-primary);
   background: var(--stellar-gold-soft);
   border-color: var(--border-gold);
 }
@@ -883,20 +799,18 @@ code {
 }
 
 .step-num {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.06em;
 }
 
 .step-box h4 {
   margin: 6px 0 6px;
-  font-family: var(--font-display);
   font-size: 16.5px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
 }
 
 .step-box p {
@@ -906,15 +820,15 @@ code {
   line-height: 1.55;
 }
 
-/* --- Code & Telemetry Readouts --- */
+/* --- Data & Telemetry Readouts --- */
 
 .mono-box {
   background: var(--bg-code);
   border: 1px solid var(--border-hairline);
   border-radius: 10px;
   padding: 11px 14px;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-base);
+  font-size: 12.5px;
   color: var(--text-secondary);
   overflow-x: auto;
   word-break: break-all;
@@ -974,10 +888,10 @@ code {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.05em;
   color: var(--status-crimson);
   margin-bottom: 4px;
 }
@@ -987,10 +901,9 @@ code {
   border: 1px solid var(--status-crimson-border);
   border-radius: 8px;
   padding: 9px 11px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--status-crimson);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* --- Badges --- */
@@ -1002,8 +915,7 @@ code {
   padding: 3px 9px;
   border-radius: 6px;
   font-size: 11px;
-  font-weight: 600;
-  font-family: var(--font-mono);
+  font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -1061,11 +973,10 @@ code {
 
 .field-label {
   display: block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
   margin-bottom: 6px;
 }
@@ -1073,26 +984,26 @@ code {
 .input,
 .textarea {
   width: 100%;
-  background: var(--bg-code);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 9px;
   padding: 9px 12px;
   color: var(--text-primary);
-  font-family: var(--font-sans);
+  font-family: var(--font-base);
   font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
   transition: border-color 0.15s ease;
 }
 
 .input.mono,
 .textarea.mono {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .input:focus,
 .textarea:focus {
   outline: none;
-  border-color: var(--stellar-gold);
+  border-color: var(--border-strong);
 }
 
 /* --- Proposal Vote Progress Bars --- */
@@ -1106,7 +1017,6 @@ code {
 }
 
 .proposal-amount-figure {
-  font-family: var(--font-display);
   font-size: 21px;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -1134,7 +1044,7 @@ code {
 
 .bar-track {
   height: 7px;
-  background: var(--bg-code);
+  background: var(--bg-surface);
   border-radius: 999px;
   overflow: hidden;
   border: 1px solid var(--border-hairline);
@@ -1158,7 +1068,7 @@ code {
   transition: width 0.35s ease;
 }
 
-/* --- Zero-Link Separation Diagram (Proof Inspector) --- */
+/* --- Zero-Link Separation Diagram --- */
 
 .zerolink-bridge {
   display: grid;
@@ -1178,11 +1088,10 @@ code {
   border-radius: 10px;
   background: var(--soroban-lilac-soft);
   border: 1px dashed var(--border-lilac);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--soroban-lilac);
   text-align: center;
 }
@@ -1237,10 +1146,10 @@ code {
 
 .tx-table th {
   color: var(--text-muted);
-  font-family: var(--font-mono);
   font-size: 11px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   background: var(--bg-surface-2);
 }
 
@@ -1251,7 +1160,6 @@ code {
   width: 22px;
   height: 22px;
   border-radius: 5px;
-  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
   background: var(--bg-surface-2);
@@ -1269,7 +1177,6 @@ code {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }

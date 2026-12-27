@@ -18,10 +18,8 @@ import {
   IconArrowUpRight,
   IconBolt,
   IconLayers,
-  IconMoon,
   IconRefresh,
   IconShield,
-  IconSun,
   StellarOrbitMark,
 } from "./components/Icons";
 import { IdentityVault } from "./components/IdentityVault";
@@ -39,33 +37,16 @@ import {
 } from "./utils/format";
 
 const NOTE_STORAGE_KEY = "quorum_zero_identity_note_v1";
-const THEME_STORAGE_KEY = "quorum_zero_stellar_theme";
 
 type ActiveTab = "sandbox" | "governance" | "audit";
-type ThemeMode = "dark" | "light";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("sandbox");
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    try {
-      const stored = localStorage.getItem(THEME_STORAGE_KEY);
-      if (stored === "light" || stored === "dark") return stored;
-    } catch {
-      // Ignore storage access warnings
-    }
-    return "dark";
-  });
+  const [contractId] = useState<string>(deployment.contractId);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage access warnings
-    }
-  }, [theme]);
-
-  const [contractId] = useState<string>(deployment.contractId);
+    document.documentElement.removeAttribute("data-theme");
+  }, []);
 
   const client = useMemo(
     () =>
@@ -246,19 +227,6 @@ export function App() {
 
           <div className="wallet-controls">
             <button
-              className="btn btn-sm btn-icon"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              title={
-                theme === "dark"
-                  ? "Switch to Stellar Editorial Light theme"
-                  : "Switch to Soroban Obsidian Dark theme"
-              }
-              aria-label="Toggle color theme"
-            >
-              {theme === "dark" ? <IconSun /> : <IconMoon />}
-            </button>
-
-            <button
               className="btn btn-sm"
               onClick={() => void refreshChainState()}
               disabled={loadingChain}
@@ -269,7 +237,10 @@ export function App() {
 
             {walletAddress ? (
               <>
-                <span className="badge badge-executed" style={{ padding: "7px 11px" }}>
+                <span
+                  className="badge badge-executed"
+                  style={{ padding: "7px 11px" }}
+                >
                   {walletMode === "freighter" ? "Varial" : "Testnet"}:{" "}
                   {shortenAddress(walletAddress)}
                 </span>
@@ -305,7 +276,6 @@ export function App() {
       </div>
 
       <main className="app-shell">
-        {/* Editorial Hero inspired by stellar.org & Full Orbit */}
         <section className="hero-editorial">
           <div>
             <div className="kicker-eyebrow">
@@ -314,7 +284,7 @@ export function App() {
             </div>
             <h2 className="hero-headline">
               Anonymous conviction,{" "}
-              <span className="hero-serif-accent">automatic</span> SEP-41 grant
+              <span className="hero-highlight">automatic</span> SEP-41 grant
               settlement.
             </h2>
             <p className="hero-lead">
@@ -397,7 +367,6 @@ export function App() {
           </aside>
         </section>
 
-        {/* Architectural Bento Telemetry Strip */}
         <section className="telemetry-bento" aria-label="Live contract telemetry">
           <div className="metric-cell">
             <div className="metric-kicker">
