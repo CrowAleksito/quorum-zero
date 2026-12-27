@@ -18,13 +18,35 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
-    chunkSizeWarningLimit: 3000,
+    chunkSizeWarningLimit: 3200,
     rollupOptions: {
       output: {
-        manualChunks: {
-          stellar: ["@stellar/stellar-sdk", "@stellar/freighter-api"],
-          circomlib: ["circomlibjs"],
-          snarkjs: ["snarkjs"],
+        manualChunks(id) {
+          if (
+            id.includes("commonjsHelpers") ||
+            id.includes("preload-helper") ||
+            id.includes("src/polyfills") ||
+            id.includes("/buffer/") ||
+            id.includes("\\buffer\\") ||
+            id.includes("base64-js") ||
+            id.includes("ieee754")
+          ) {
+            return "polyfills";
+          }
+          if (id.includes("circomlibjs")) {
+            return "circomlib";
+          }
+          if (id.includes("snarkjs") || id.includes("ffjavascript")) {
+            return "snarkjs";
+          }
+          if (
+            id.includes("@stellar/stellar-sdk") ||
+            id.includes("@stellar/stellar-base") ||
+            id.includes("@stellar/freighter-api")
+          ) {
+            return "stellar";
+          }
+          return undefined;
         },
       },
     },

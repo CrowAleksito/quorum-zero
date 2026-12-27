@@ -1,4 +1,3 @@
-import * as snarkjs from "snarkjs";
 import type { QuorumIdentity } from "./identity.js";
 import { buildMerkleTree, TREE_DEPTH } from "./merkle.js";
 import {
@@ -303,6 +302,7 @@ export async function generateVoteProof(
     pathIndices: witness.pathIndices,
   };
 
+  const snarkjs = await import("snarkjs");
   const start = globalThis.performance.now();
   const { proof: rawProof, publicSignals } = await snarkjs.groth16.fullProve(
     circuitInput,
@@ -360,6 +360,7 @@ export async function verifyVoteProofOffchain(
     return false;
   }
 
+  const snarkjs = await import("snarkjs");
   return snarkjs.groth16.verify(
     verificationKey,
     expectedSignals,

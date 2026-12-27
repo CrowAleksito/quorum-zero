@@ -1,5 +1,4 @@
 import { Address, Networks, StrKey } from "@stellar/stellar-sdk";
-import { buildPoseidon } from "circomlibjs";
 
 export interface PoseidonField {
   toString(element: unknown, radix?: number): string;
@@ -27,10 +26,12 @@ let poseidonPromise: Promise<PoseidonHasher> | null = null;
 
 export function getPoseidon(): Promise<PoseidonHasher> {
   if (!poseidonPromise) {
-    poseidonPromise = buildPoseidon().catch((err: unknown) => {
-      poseidonPromise = null;
-      throw err;
-    });
+    poseidonPromise = import("circomlibjs")
+      .then((m) => m.buildPoseidon())
+      .catch((err: unknown) => {
+        poseidonPromise = null;
+        throw err;
+      });
   }
   return poseidonPromise;
 }
