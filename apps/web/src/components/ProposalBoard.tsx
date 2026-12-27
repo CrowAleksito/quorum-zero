@@ -12,6 +12,7 @@ import {
   createKeypairSigner,
   generateVoteProof,
 } from "@quorum-zero/sdk";
+import { IconArrowUpRight, IconLock, IconPlus } from "./Icons";
 import type { ProofReceiptMeta } from "./ProofInspector";
 import {
   STROOPS_PER_XLM,
@@ -94,7 +95,6 @@ export function ProposalBoard({
     e.preventDefault();
     setFeedback(null);
 
-    // Validate all form inputs BEFORE requesting or funding a wallet
     const cleanTitle = title.trim();
     const cleanDesc =
       description.trim() || "Escrowed SEP-41 DAO grant proposal";
@@ -142,7 +142,11 @@ export function ProposalBoard({
     }
 
     const parsedQuorum = Number(quorum);
-    if (!Number.isInteger(parsedQuorum) || parsedQuorum < 1 || parsedQuorum > 4096) {
+    if (
+      !Number.isInteger(parsedQuorum) ||
+      parsedQuorum < 1 ||
+      parsedQuorum > 4096
+    ) {
       setFeedback({
         type: "error",
         text: "Quorum must be a whole number between 1 and 4,096.",
@@ -238,7 +242,7 @@ export function ProposalBoard({
     if (!identity || !isIdentityEnrolled) {
       setFeedback({
         type: "error",
-        text: "Enroll your local ZK Identity in the Identity Vault above (or use the 1-Click Judge Sandbox tab) before casting a ballot.",
+        text: "Enroll your local ZK Identity in the Identity Vault above (or use Tab 01 Judge Sandbox) before casting a ballot.",
       });
       return;
     }
@@ -246,7 +250,6 @@ export function ProposalBoard({
     setBusyAction(actionKey);
     setFeedback(null);
     try {
-      // Pre-check nullifier on-chain BEFORE generating WASM Groth16 proof or calling Friendbot
       const expectedNullifier = await computeNullifierHash(
         identity.nullifier,
         proposal.externalNullifier
@@ -410,9 +413,11 @@ export function ProposalBoard({
           style={{ marginBottom: showCreate ? 16 : 0 }}
         >
           <div>
+            <div className="section-eyebrow">1:1 Backed Treasury Custody</div>
             <h3 className="card-title">SEP-41 Escrowed Grant Proposals</h3>
             <p className="card-desc">
-              Proposals reserve 1:1 SEP-41 funds on creation and disburse automatically upon anonymous ZK quorum approval.
+              Every proposal locks 1:1 SEP-41 funds upon creation and disburses
+              automatically once anonymous ZK quorum is reached.
             </p>
           </div>
           <div
@@ -425,7 +430,7 @@ export function ProposalBoard({
           >
             <input
               className="input mono"
-              style={{ width: 95 }}
+              style={{ width: 96 }}
               value={fundXlm}
               onChange={(e) => setFundXlm(e.target.value)}
               aria-label="XLM amount to fund treasury"
@@ -435,19 +440,23 @@ export function ProposalBoard({
               onClick={() => void handleTopUpTreasury()}
               disabled={busyAction !== null}
             >
-              {busyAction === "fund" ? "Funding..." : "+ Top Up Treasury (XLM)"}
+              {busyAction === "fund" ? "Funding..." : "Top Up Treasury (XLM)"}
             </button>
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-stellar btn-sm"
               onClick={() => setShowCreate((v) => !v)}
             >
-              {showCreate ? "Close Form" : "+ New Grant Proposal"}
+              <IconPlus size={14} />
+              {showCreate ? "Close Composer" : "New Grant Proposal"}
             </button>
           </div>
         </div>
 
         {showCreate && (
-          <form className="form-grid" onSubmit={(e) => void handleCreateProposal(e)}>
+          <form
+            className="form-grid"
+            onSubmit={(e) => void handleCreateProposal(e)}
+          >
             <div className="grid-2">
               <div>
                 <label className="field-label">
@@ -478,7 +487,8 @@ export function ProposalBoard({
             <div className="grid-2">
               <div>
                 <label className="field-label">
-                  Grant Escrow Amount (XLM{openRegistration ? ", max 1,000" : ""})
+                  Grant Escrow Amount (XLM
+                  {openRegistration ? ", max 1,000" : ""})
                 </label>
                 <input
                   className="input mono"
@@ -519,12 +529,13 @@ export function ProposalBoard({
             <div>
               <button
                 type="submit"
-                className="btn btn-primary"
+                className="btn btn-stellar"
                 disabled={busyAction !== null}
               >
+                <IconLock size={14} />
                 {busyAction === "create"
                   ? "Locking SEP-41 Escrow on Soroban..."
-                  : "Create Proposal & Lock Escrow"}
+                  : "Create Proposal & Lock 1:1 Escrow"}
               </button>
             </div>
           </form>
@@ -541,12 +552,14 @@ export function ProposalBoard({
             {feedback.text}{" "}
             {feedback.txHash && (
               <a
+                className="ext-link"
                 href={stellarExpertTxUrl(feedback.txHash)}
                 target="_blank"
                 rel="noreferrer"
                 style={{ marginLeft: 8, fontFamily: "var(--font-mono)" }}
               >
-                View Tx ({shortenHex(feedback.txHash, 8, 6)}) ↗
+                Tx {shortenHex(feedback.txHash, 8, 6)}
+                <IconArrowUpRight size={11} />
               </a>
             )}
           </span>
@@ -561,7 +574,8 @@ export function ProposalBoard({
         const denom = Math.max(totalVotes, p.quorum, 1);
         const deadlineInfo = formatDeadlineStatus(p.deadline);
         const irreversibleMajority =
-          openRegistration || p.forVotes > Math.floor(p.snapshotMemberCount / 2);
+          openRegistration ||
+          p.forVotes > Math.floor(p.snapshotMemberCount / 2);
         const canEarlySettle =
           p.status === "Active" &&
           p.allowEarlyFinalize &&
@@ -577,8 +591,8 @@ export function ProposalBoard({
 
         return (
           <div className="card" key={p.id.toString()}>
-            <div className="card-header">
-              <div>
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div style={{ flex: "1 1 380px" }}>
                 <div
                   style={{
                     display: "flex",
@@ -588,37 +602,65 @@ export function ProposalBoard({
                   }}
                 >
                   <span className={`badge ${statusBadgeClass(p.status)}`}>
-                    {p.status.toUpperCase()}
+                    {p.status}
                   </span>
-                  <h4 style={{ margin: 0, fontSize: 16.5 }}>
-                    #{p.id.toString()} · {p.title}
-                  </h4>
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 12,
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    PROPOSAL #{p.id.toString()}
+                  </span>
                 </div>
+                <h4
+                  style={{
+                    margin: "8px 0 0",
+                    fontFamily: "var(--font-display)",
+                    fontSize: 18,
+                    letterSpacing: "-0.02em",
+                  }}
+                >
+                  {p.title}
+                </h4>
                 <p className="card-desc" style={{ marginTop: 6 }}>
                   {p.description}
                 </p>
               </div>
 
-              <div style={{ textAlign: "right" }}>
+              <div className="proposal-amount-box">
                 <div
                   style={{
                     fontFamily: "var(--font-mono)",
-                    fontSize: 18,
-                    fontWeight: 700,
-                    color: "var(--accent-cyan)",
+                    fontSize: 10.5,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--text-muted)",
                   }}
                 >
+                  SEP-41 Grant
+                </div>
+                <div className="proposal-amount-figure">
                   {formatXlm(p.amount)}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                  Recipient:{" "}
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--text-secondary)",
+                    fontFamily: "var(--font-mono)",
+                    marginTop: 2,
+                  }}
+                >
+                  To:{" "}
                   <a
+                    className="ext-link"
                     href={stellarExpertAccountUrl(p.recipient)}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ fontFamily: "var(--font-mono)" }}
                   >
-                    {shortenAddress(p.recipient)} ↗
+                    {shortenAddress(p.recipient)}
+                    <IconArrowUpRight size={10} />
                   </a>
                 </div>
               </div>
@@ -626,7 +668,11 @@ export function ProposalBoard({
 
             <div className="vote-bars">
               <div className="vote-bar-row">
-                <span style={{ color: "#34d399", fontWeight: 600 }}>For</span>
+                <span
+                  style={{ color: "var(--status-emerald)", fontWeight: 600 }}
+                >
+                  For
+                </span>
                 <div className="bar-track">
                   <div
                     className="bar-fill-for"
@@ -636,14 +682,20 @@ export function ProposalBoard({
                   />
                 </div>
                 <span
-                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    textAlign: "right",
+                    fontWeight: 600,
+                  }}
                 >
                   {p.forVotes}
                 </span>
               </div>
 
               <div className="vote-bar-row">
-                <span style={{ color: "#fb7185", fontWeight: 600 }}>
+                <span
+                  style={{ color: "var(--status-crimson)", fontWeight: 600 }}
+                >
                   Against
                 </span>
                 <div className="bar-track">
@@ -655,14 +707,18 @@ export function ProposalBoard({
                   />
                 </div>
                 <span
-                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    textAlign: "right",
+                    fontWeight: 600,
+                  }}
                 >
                   {p.againstVotes}
                 </span>
               </div>
 
               <div className="vote-bar-row">
-                <span style={{ color: "#94a3b8", fontWeight: 600 }}>
+                <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
                   Abstain
                 </span>
                 <div className="bar-track">
@@ -674,7 +730,11 @@ export function ProposalBoard({
                   />
                 </div>
                 <span
-                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    textAlign: "right",
+                    fontWeight: 600,
+                  }}
                 >
                   {p.abstainVotes}
                 </span>
@@ -688,8 +748,7 @@ export function ProposalBoard({
                 justifyContent: "space-between",
                 alignItems: "center",
                 gap: 12,
-                paddingTop: 10,
-                borderTop: "1px solid var(--border-subtle)",
+                paddingTop: 6,
               }}
             >
               <div
@@ -699,9 +758,9 @@ export function ProposalBoard({
                   fontFamily: "var(--font-mono)",
                 }}
               >
-                Quorum: {totalVotes}/{p.quorum} ·{" "}
+                Quorum: <strong style={{ color: "var(--text-primary)" }}>{totalVotes}/{p.quorum}</strong> ·{" "}
                 {p.status === "Active" ? `${deadlineInfo.label} · ` : ""}
-                externalNullifier: {bigintToShortHex(p.externalNullifier)}
+                extNullifier: {bigintToShortHex(p.externalNullifier)}
               </div>
 
               {p.status === "Active" && (
@@ -709,9 +768,11 @@ export function ProposalBoard({
                   {!deadlineInfo.expired && (
                     <>
                       <button
-                        className="btn btn-primary btn-sm"
+                        className="btn btn-soroban btn-sm"
                         disabled={busyAction !== null}
-                        onClick={() => void handleAnonymousVote(p, VoteChoice.For)}
+                        onClick={() =>
+                          void handleAnonymousVote(p, VoteChoice.For)
+                        }
                       >
                         {busyAction === `vote-${p.id.toString()}-1`
                           ? "Proving ZK..."
@@ -743,7 +804,7 @@ export function ProposalBoard({
                   )}
                   {(canEarlySettle || canSettleExpired) && (
                     <button
-                      className="btn btn-primary btn-sm"
+                      className="btn btn-stellar btn-sm"
                       disabled={busyAction !== null}
                       onClick={() => void handleFinalize(p.id)}
                     >
@@ -770,7 +831,7 @@ export function ProposalBoard({
 
               {p.status === "Claimable" && (
                 <button
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-stellar btn-sm"
                   disabled={busyAction !== null}
                   onClick={() => void handleClaimGrant(p.id)}
                 >

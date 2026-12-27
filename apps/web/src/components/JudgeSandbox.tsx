@@ -16,6 +16,14 @@ import {
   generateIdentity,
   generateVoteProof,
 } from "@quorum-zero/sdk";
+import {
+  IconAlert,
+  IconArrowUpRight,
+  IconBolt,
+  IconCheck,
+  IconPlus,
+  IconShield,
+} from "./Icons";
 import type { ProofReceiptMeta } from "./ProofInspector";
 import {
   STROOPS_PER_XLM,
@@ -47,7 +55,6 @@ export function JudgeSandbox({
   onProofGenerated,
 }: JudgeSandboxProps) {
   const activeProposals = proposals.filter((p) => p.status === "Active");
-  // Prefer an active proposal that a single judge vote can immediately take to early-finalize quorum
   const preferredProposal =
     activeProposals.find(
       (p) =>
@@ -149,7 +156,6 @@ export function JudgeSandbox({
       setSandboxIdentity(id);
       setEnrolledLeafIdx(res.returnValue);
       setStep1Tx(res.txHash);
-      // Reset all downstream state tied to previous identity
       setVoteProof(null);
       setVotedProposalId(null);
       setBurnerPub(null);
@@ -180,12 +186,12 @@ export function JudgeSandbox({
     const activeKp = override?.kp ?? sandboxKeypair;
     const pId = override?.proposalId ?? targetProposal?.id;
     if (!activeId || !activeKp) {
-      setErrorMsg("Complete Step 1 first to enroll a sandbox ZK identity.");
+      setErrorMsg("Complete Step 01 first to enroll a sandbox ZK identity.");
       return;
     }
     if (!pId) {
       setErrorMsg(
-        "No active proposal selected — click '+ Spawn Fresh 50 XLM Judge Proposal' first."
+        "No active proposal selected — click 'Spawn 50 XLM Judge Proposal' first."
       );
       return;
     }
@@ -245,7 +251,6 @@ export function JudgeSandbox({
       if (!enrolled) return;
       const { kp, id } = enrolled;
 
-      // Ensure we vote on an active proposal that reaches quorum in 1 vote
       const singleVoteReady = activeProposals.find(
         (p) =>
           p.allowEarlyFinalize &&
@@ -289,11 +294,6 @@ export function JudgeSandbox({
     }
   }
 
-  /**
-   * Obtains a genuine, unspent `FOR (1)` Groth16 proof on an active proposal where
-   * `sandboxIdentity`'s nullifier has NOT been spent yet, so Attack B (`ballotFlip`)
-   * modifies ONLY `voteChoice` (1 -> 0) with zero confounding changes to `nullifierHash`.
-   */
   async function ensureUnspentBallotFlipFixture(
     kp: Keypair,
     id: QuorumIdentity
@@ -362,12 +362,11 @@ export function JudgeSandbox({
     try {
       const signer = createKeypairSigner(sandboxKeypair);
       if (kind === "doubleVote") {
-        // If the judge already finalized votedProposalId in Step 4, report clearly or test against active state
         const votedProp = proposals.find((p) => p.id === votedProposalId);
         if (votedProp && votedProp.status !== "Active") {
           setAttackResults((prev) => ({
             ...prev,
-            doubleVote: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 3 before Step 4 (or click ⚡ Run 1-Click) to test live #18 NullifierAlreadyUsed.`,
+            doubleVote: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 03 before Step 04 (or run 1-Click) to test live #18 NullifierAlreadyUsed.`,
           }));
           return;
         }
@@ -379,8 +378,6 @@ export function JudgeSandbox({
           proof: voteProof.proof,
         });
       } else if (kind === "ballotFlip") {
-        // Pure single-variable test: genuine unspent FOR(1) proof + unspent nullifierHash,
-        // with ONLY `voteChoice` tampered by the relayer from `1` (FOR) to `0` (AGAINST).
         const unspent = await ensureUnspentBallotFlipFixture(
           sandboxKeypair,
           sandboxIdentity
@@ -397,11 +394,10 @@ export function JudgeSandbox({
         if (votedProp && votedProp.status !== "Active") {
           setAttackResults((prev) => ({
             ...prev,
-            scalarAlias: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 3 before Step 4 (or click ⚡ Run 1-Click) to test live #8 NonCanonicalFieldElement.`,
+            scalarAlias: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 03 before Step 04 (or run 1-Click) to test live #8 NonCanonicalFieldElement.`,
           }));
           return;
         }
-        // Add BN254 Fr modulus `r` so `nullifier + r === nullifier (mod r)` in Fr arithmetic
         await client.castVoteWithSigner(signer, sandboxKeypair.publicKey(), {
           proposalId: votedProposalId,
           nullifierHash: voteProof.nullifierHash + BN254_FR_MODULUS,
@@ -417,7 +413,7 @@ export function JudgeSandbox({
     } catch (err) {
       const msg =
         err instanceof QuorumZeroContractError
-          ? `REJECTED ON-CHAIN: ${err.errorName} (Contract Error #${err.code})`
+          ? `REJECTED ON-CHAIN · ${err.errorName} (Error #${err.code})`
           : err instanceof Error
             ? err.message
             : String(err);
@@ -451,40 +447,120 @@ export function JudgeSandbox({
   const settleTargetProp = settleTargetId
     ? proposals.find((p) => p.id === settleTargetId) ?? null
     : null;
+  const anyAttackVerified = Object.keys(attackResults).length > 0;
 
   return (
-    <div className="card card-highlight">
+    <div className="card card-featured">
       <div className="card-header">
         <div>
+          <div className="section-eyebrow">
+            Zero-Setup Interactive Verification
+          </div>
           <h3 className="card-title">
-            1-Click Judge Live Testnet Sandbox & On-Chain Attack Lab
+            1-Click Judge Testnet Sandbox &amp; Adversarial Red-Team Lab
           </h3>
           <p className="card-desc">
-            Zero wallet setup required. Executes real Friendbot funding, browser WASM Groth16 proving, zero-link burner voting, adversarial attack simulations, and SEP-41 XLM payouts live on Stellar Testnet (Protocol 30).
+            No wallet extension required. Executes real Friendbot funding,
+            Poseidon Merkle enrollment, client-side WASM Groth16 proving,
+            zero-link burner voting, live exploit simulations, and automatic
+            SEP-41 XLM grant payouts on Stellar Testnet.
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button
-            className="btn btn-sm"
+            className="btn"
             onClick={() => void handleSpawnJudgeProposal()}
             disabled={busyStep !== null}
           >
+            <IconPlus />
             {busyStep === "spawnProposal"
-              ? "Creating Proposal..."
-              : "+ Spawn Fresh 50 XLM Judge Proposal"}
+              ? "Locking 50 XLM Escrow..."
+              : "Spawn 50 XLM Judge Proposal"}
           </button>
           <button
-            className="btn btn-primary"
+            className="btn btn-stellar"
             onClick={() => void handleOneClickAutonomousFlow()}
             disabled={busyStep !== null}
           >
+            <IconBolt />
             {busyStep === "step1" ||
             busyStep === "step2" ||
             busyStep === "spawnProposal"
-              ? "Executing Live ZK Pipeline..."
-              : "⚡ Run 1-Click Live ZK Enrollment + Anonymous Vote"}
+              ? "Running Live ZK Pipeline..."
+              : "Run 1-Click ZK Enrollment + Anonymous Vote"}
           </button>
+        </div>
+      </div>
+
+      {/* Live 4-Stage Pipeline Status Ribbon */}
+      <div className="pipeline-ribbon" aria-label="Execution progress">
+        <div
+          className={`pipeline-pill ${
+            busyStep === "step1"
+              ? "active-run"
+              : step1Tx
+                ? "complete"
+                : "ready"
+          }`}
+        >
+          <span className="pipeline-pill-num">
+            {step1Tx ? <IconCheck size={12} /> : "01"}
+          </span>
+          <span>Poseidon Member Census</span>
+        </div>
+
+        <div
+          className={`pipeline-pill ${
+            busyStep === "step2"
+              ? "active-run"
+              : step2Tx
+                ? "complete"
+                : step1Tx
+                  ? "ready"
+                  : ""
+          }`}
+        >
+          <span className="pipeline-pill-num">
+            {step2Tx ? <IconCheck size={12} /> : "02"}
+          </span>
+          <span>Groth16 Burner Ballot</span>
+        </div>
+
+        <div
+          className={`pipeline-pill ${
+            busyStep === "doubleVote" ||
+            busyStep === "ballotFlip" ||
+            busyStep === "scalarAlias"
+              ? "active-run"
+              : anyAttackVerified
+                ? "complete"
+                : step2Tx
+                  ? "ready"
+                  : ""
+          }`}
+        >
+          <span className="pipeline-pill-num">
+            {anyAttackVerified ? <IconCheck size={12} /> : "03"}
+          </span>
+          <span>Red-Team Exploit Lab</span>
+        </div>
+
+        <div
+          className={`pipeline-pill ${
+            busyStep === "step4"
+              ? "active-run"
+              : step4Tx
+                ? "complete"
+                : step2Tx
+                  ? "ready"
+                  : ""
+          }`}
+        >
+          <span className="pipeline-pill-num">
+            {step4Tx ? <IconCheck size={12} /> : "04"}
+          </span>
+          <span>SEP-41 Grant Payout</span>
         </div>
       </div>
 
@@ -497,81 +573,83 @@ export function JudgeSandbox({
         </div>
       )}
 
-      <div
-        style={{
-          marginBottom: 16,
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          flexWrap: "wrap",
-        }}
-      >
+      <div className="selector-bar">
         <span className="field-label" style={{ margin: 0 }}>
-          Target Active Proposal:
+          Active Ballot Target
         </span>
         {activeProposals.length > 0 ? (
           <select
-            className="input"
-            style={{ width: "auto", minWidth: 300 }}
+            className="input mono"
+            style={{ width: "auto", minWidth: 320, flex: "1 1 320px", maxWidth: 640 }}
             value={targetProposal?.id.toString() ?? ""}
             onChange={(e) => setSelectedProposalId(e.target.value)}
           >
             {activeProposals.map((p) => (
               <option key={p.id.toString()} value={p.id.toString()}>
-                #{p.id.toString()} — {p.title} ({formatXlm(p.amount)}, Quorum{" "}
+                #{p.id.toString()} · {p.title} ({formatXlm(p.amount)} · Quorum{" "}
                 {p.forVotes + p.againstVotes + p.abstainVotes}/{p.quorum})
               </option>
             ))}
           </select>
         ) : (
-          <span style={{ fontSize: 13, color: "var(--accent-amber)" }}>
-            All current proposals are settled — click &quot;+ Spawn Fresh 50 XLM Judge Proposal&quot; or &quot;⚡ Run 1-Click&quot; to create one automatically!
+          <span style={{ fontSize: 13, color: "var(--status-amber)" }}>
+            All proposals settled — click &quot;Spawn 50 XLM Judge Proposal&quot; or &quot;Run 1-Click&quot; to create a fresh escrowed grant automatically.
           </span>
         )}
       </div>
 
-      <div className="steps-grid">
-        {/* STEP 1 */}
+      <div className="steps-grid-2">
+        {/* STEP 01 */}
         <div className={`step-box ${step1Tx ? "done" : ""}`}>
           <div>
-            <div className="step-num">Step 1 · Soroban Poseidon Census</div>
+            <div className="step-tag-row">
+              <span className="step-num">Stage 01 · Soroban Poseidon(2)</span>
+              {step1Tx && <span className="badge badge-executed">Enrolled</span>}
+            </div>
             <h4>Enroll Anonymous ZK Member</h4>
             <p>
-              Funds a fresh Testnet Member Wallet via Friendbot, computes{" "}
-              <code>Poseidon(secret, nullifier)</code> in browser, and appends a leaf to the depth-12 on-chain Merkle tree.
+              Funds a fresh Testnet Member Account via Friendbot, derives{" "}
+              <code>Poseidon(secret, nullifier)</code> in browser, and appends a
+              leaf to the on-chain depth-12 Merkle census.
             </p>
           </div>
           <div>
             {step1Tx && sandboxKeypair && (
-              <div
-                className="mono-box"
-                style={{ marginBottom: 10, fontSize: 11.5 }}
-              >
-                <div>
-                  Member:{" "}
+              <div className="mono-box" style={{ marginBottom: 12 }}>
+                <div className="mono-kv">
+                  <span>Member Wallet</span>
                   <a
+                    className="ext-link"
                     href={stellarExpertAccountUrl(sandboxKeypair.publicKey())}
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenAddress(sandboxKeypair.publicKey())} ↗
-                  </a>{" "}
-                  (Leaf #{enrolledLeafIdx})
+                    {shortenAddress(sandboxKeypair.publicKey())}
+                    <IconArrowUpRight size={11} />
+                  </a>
                 </div>
-                <div>
-                  Tx:{" "}
+                <div className="mono-kv">
+                  <span>Census Leaf</span>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    #{enrolledLeafIdx}
+                  </strong>
+                </div>
+                <div className="mono-kv">
+                  <span>Ledger Tx</span>
                   <a
+                    className="ext-link"
                     href={stellarExpertTxUrl(step1Tx)}
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenHex(step1Tx, 10, 8)} ↗
+                    {shortenHex(step1Tx, 10, 8)}
+                    <IconArrowUpRight size={11} />
                   </a>
                 </div>
               </div>
             )}
             <button
-              className="btn btn-sm"
+              className="btn"
               style={{ width: "100%" }}
               onClick={() => void runStep1Enroll()}
               disabled={busyStep !== null}
@@ -579,96 +657,123 @@ export function JudgeSandbox({
               {busyStep === "step1"
                 ? "Funding & Enrolling on Testnet..."
                 : step1Tx
-                  ? "✓ Re-Enroll Fresh Sandbox Member"
-                  : "1. Enroll ZK Identity On-Chain"}
+                  ? "Re-Enroll Fresh Sandbox Member"
+                  : "01. Enroll ZK Identity On-Chain"}
             </button>
           </div>
         </div>
 
-        {/* STEP 2 */}
+        {/* STEP 02 */}
         <div className={`step-box ${step2Tx ? "done" : ""}`}>
           <div>
-            <div className="step-num">
-              Step 2 · BN254 Groth16 + Zero-Link Burner
+            <div className="step-tag-row">
+              <span className="step-num">Stage 02 · BN254 Groth16 Relay</span>
+              {step2Tx && voteProof && (
+                <span className="badge badge-lilac">
+                  {voteProof.proveTimeMs} ms WASM
+                </span>
+              )}
             </div>
-            <h4>Prove in Browser & Cast Ballot</h4>
+            <h4>Prove in Browser &amp; Relay Ballot</h4>
             <p>
-              Generates a domain-bound Groth16 proof locally via{" "}
-              <code>snarkjs</code> WASM, spawns an unrelated disposable burner account, and verifies via <code>bn254().pairing_check()</code>.
+              Computes a domain-bound Groth16 proof in WebAssembly, spawns an
+              unrelated disposable burner account, and verifies on-chain via{" "}
+              <code>bn254().pairing_check()</code>.
             </p>
           </div>
           <div>
             {step2Tx && voteProof && burnerPub && (
-              <div
-                className="mono-box"
-                style={{ marginBottom: 10, fontSize: 11.5 }}
-              >
-                <div style={{ color: "#34d399" }}>
-                  Proved in {voteProof.proveTimeMs} ms · Proposal #
-                  {votedProposalId?.toString()}
+              <div className="mono-box" style={{ marginBottom: 12 }}>
+                <div className="mono-kv">
+                  <span>Ballot Target</span>
+                  <strong style={{ color: "var(--status-emerald)" }}>
+                    Proposal #{votedProposalId?.toString()} · FOR (1)
+                  </strong>
                 </div>
-                <div>
-                  Burner:{" "}
+                <div className="mono-kv">
+                  <span>Zero-Link Burner</span>
                   <a
+                    className="ext-link"
                     href={stellarExpertAccountUrl(burnerPub)}
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenAddress(burnerPub)} ↗
+                    {shortenAddress(burnerPub)}
+                    <IconArrowUpRight size={11} />
                   </a>
                 </div>
-                <div>
-                  Tx:{" "}
+                <div className="mono-kv">
+                  <span>Pairing Tx</span>
                   <a
+                    className="ext-link"
                     href={stellarExpertTxUrl(step2Tx)}
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenHex(step2Tx, 10, 8)} ↗
+                    {shortenHex(step2Tx, 10, 8)}
+                    <IconArrowUpRight size={11} />
                   </a>
                 </div>
               </div>
             )}
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-soroban"
               style={{ width: "100%" }}
               onClick={() => void runStep2Vote()}
               disabled={busyStep !== null || !sandboxIdentity}
             >
               {busyStep === "step2"
                 ? "Proving Groth16 & Relaying via Burner..."
-                : "2. Prove & Cast Anonymous FOR Vote"}
+                : "02. Prove & Cast Anonymous FOR Vote"}
             </button>
           </div>
         </div>
       </div>
 
-      {/* STEP 3 — LIVE ATTACK LAB (Placed BEFORE Step 4 so judges test attacks while proposal is Active) */}
-      <div style={{ marginTop: 18 }}>
-        <div className="step-num">
-          Step 3 · Adversarial On-Chain Security Lab (Run Before Finalizing Proposal)
+      {/* STEP 03 — ADVERSARIAL RED-TEAM LAB */}
+      <div className="redteam-shell">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 10,
+          }}
+        >
+          <div>
+            <div className="step-num" style={{ color: "var(--status-crimson)" }}>
+              Stage 03 · Adversarial On-Chain Security Console (Run Before
+              Finalizing Proposal)
+            </div>
+            <p className="card-desc" style={{ marginTop: 4 }}>
+              {voteProof
+                ? "Fire live tampered transactions against QuorumZeroContract on Stellar Testnet to verify cryptographic host rejections:"
+                : "Complete Stage 02 above to unlock live double-vote replay, malicious relayer ballot-flip, and BN254 scalar-aliasing exploit tests."}
+            </p>
+          </div>
+          <span className="badge badge-defeated">
+            <IconShield size={12} />3 Cryptographic Invariants
+          </span>
         </div>
-        <p className="card-desc" style={{ marginTop: 2 }}>
-          {voteProof
-            ? "Click any attack vector below to fire a real tampered invocation against QuorumZeroContract on Stellar Testnet and inspect the Soroban host rejection:"
-            : "Complete Step 2 above to unlock live adversarial replay, relayer ballot-flip, and BN254 scalar-aliasing attack tests."}
-        </p>
 
         <div className="attack-grid">
-          <div className="attack-card">
+          <div
+            className={`attack-card ${attackResults["doubleVote"] ? "rejected" : ""}`}
+          >
             <div>
-              <strong style={{ fontSize: 13.5 }}>
-                Attack A: Double-Vote Replay
-              </strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Replays the valid Groth16 proof from a different wallet to test proposal-scoped nullifier double-spend defense (<code>#18</code>).
+              <div className="attack-vector-kicker">
+                <span>Vector 3A · Nullifier Guard</span>
+                <span>Expected #18</span>
+              </div>
+              <strong style={{ fontSize: 14 }}>Double-Vote Replay</strong>
+              <p className="card-desc" style={{ fontSize: 12.5 }}>
+                Replays the valid Groth16 proof from a second wallet to test
+                proposal-scoped nullifier double-spend rejection.
               </p>
             </div>
             {attackResults["doubleVote"] && (
-              <div
-                className="mono-box"
-                style={{ color: "#fda4af", fontSize: 11.5 }}
-              >
+              <div className="rejection-readout">
                 {attackResults["doubleVote"]}
               </div>
             )}
@@ -677,26 +782,32 @@ export function JudgeSandbox({
               disabled={!voteProof || busyStep !== null}
               onClick={() => void runAttackSimulation("doubleVote")}
             >
+              <IconAlert size={13} />
               {busyStep === "doubleVote"
-                ? "Testing on Soroban RPC..."
-                : "3A. Simulate Double-Vote Replay"}
+                ? "Simulating Exploit on Soroban..."
+                : "Simulate Double-Vote Replay"}
             </button>
           </div>
 
-          <div className="attack-card">
+          <div
+            className={`attack-card ${attackResults["ballotFlip"] ? "rejected" : ""}`}
+          >
             <div>
-              <strong style={{ fontSize: 13.5 }}>
-                Attack B: Malicious Relayer Ballot Flip
+              <div className="attack-vector-kicker">
+                <span>Vector 3B · IC[4] Pairing Binding</span>
+                <span>Expected #21</span>
+              </div>
+              <strong style={{ fontSize: 14 }}>
+                Malicious Relayer Ballot Flip
               </strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Uses an unspent valid <code>FOR (1)</code> proof &amp; unspent <code>nullifierHash</code>, changing <strong>only</strong> public input <code>voteChoice</code> to <code>AGAINST (0)</code> (<code>#21</code>).
+              <p className="card-desc" style={{ fontSize: 12.5 }}>
+                Uses an unspent valid <code>FOR (1)</code> proof &amp; unspent{" "}
+                <code>nullifierHash</code>, flipping <strong>only</strong>{" "}
+                <code>voteChoice</code> to <code>AGAINST (0)</code>.
               </p>
             </div>
             {attackResults["ballotFlip"] && (
-              <div
-                className="mono-box"
-                style={{ color: "#fda4af", fontSize: 11.5 }}
-              >
+              <div className="rejection-readout">
                 {attackResults["ballotFlip"]}
               </div>
             )}
@@ -705,26 +816,32 @@ export function JudgeSandbox({
               disabled={!voteProof || busyStep !== null}
               onClick={() => void runAttackSimulation("ballotFlip")}
             >
+              <IconAlert size={13} />
               {busyStep === "ballotFlip"
-                ? "Proving Unspent Ballot & Flipping..."
-                : "3B. Simulate Relayer Ballot Flip"}
+                ? "Proving Unspent Ballot & Tampering..."
+                : "Simulate Relayer Ballot Flip"}
             </button>
           </div>
 
-          <div className="attack-card">
+          <div
+            className={`attack-card ${attackResults["scalarAlias"] ? "rejected" : ""}`}
+          >
             <div>
-              <strong style={{ fontSize: 13.5 }}>
-                Attack C: Scalar Aliasing (`nullifier + r`)
+              <div className="attack-vector-kicker">
+                <span>Vector 3C · Canonical Fr &lt; r</span>
+                <span>Expected #8</span>
+              </div>
+              <strong style={{ fontSize: 14 }}>
+                Scalar Aliasing (`nullifier + r`)
               </strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Submits <code>nullifierHash + BN254_FR_MODULUS</code> (distinct <code>U256</code> key, identical <code>mod r</code> scalar) to test canonical field enforcement (<code>#8</code>).
+              <p className="card-desc" style={{ fontSize: 12.5 }}>
+                Submits <code>nullifierHash + BN254_FR_MODULUS</code> (distinct{" "}
+                <code>U256</code> key, identical <code>mod r</code> field
+                element).
               </p>
             </div>
             {attackResults["scalarAlias"] && (
-              <div
-                className="mono-box"
-                style={{ color: "#fda4af", fontSize: 11.5 }}
-              >
+              <div className="rejection-readout">
                 {attackResults["scalarAlias"]}
               </div>
             )}
@@ -733,74 +850,83 @@ export function JudgeSandbox({
               disabled={!voteProof || busyStep !== null}
               onClick={() => void runAttackSimulation("scalarAlias")}
             >
+              <IconAlert size={13} />
               {busyStep === "scalarAlias"
-                ? "Testing Canonical Guard..."
-                : "3C. Simulate Scalar Aliasing (≥ r)"}
+                ? "Testing Canonical Field Guard..."
+                : "Simulate Scalar Aliasing (≥ r)"}
             </button>
           </div>
         </div>
       </div>
 
-      {/* STEP 4 — SEP-41 GRANT SETTLEMENT */}
-      <div className={`step-box ${step4Tx ? "done" : ""}`} style={{ marginTop: 18 }}>
+      {/* STEP 04 — SEP-41 GRANT SETTLEMENT */}
+      <div
+        className={`step-box ${step4Tx ? "done" : ""}`}
+        style={{ marginTop: 16 }}
+      >
         <div
           style={{
             display: "flex",
             flexWrap: "wrap",
             justifyContent: "space-between",
             alignItems: "center",
-            gap: 14,
+            gap: 16,
           }}
         >
           <div style={{ flex: "1 1 420px" }}>
-            <div className="step-num">Step 4 · SEP-41 Grant Settlement</div>
+            <div className="step-num">Stage 04 · SEP-41 Treasury Execution</div>
             <h4>
-              Finalize Proposal{" "}
+              Settle Proposal{" "}
               {settleTargetId ? `#${settleTargetId.toString()}` : ""} &amp;
               Disburse Escrowed XLM
             </h4>
             <p>
-              Invokes permissionless <code>finalize_proposal</code>. Once quorum is met and <code>FOR &gt; AGAINST</code>, Soroban automatically transfers the escrowed XLM grant ({settleTargetProp ? formatXlm(settleTargetProp.amount) : "SEP-41"}) to the recipient.
+              Calls permissionless <code>finalize_proposal</code>. Once quorum
+              is reached and <code>FOR &gt; AGAINST</code>, Soroban
+              automatically transfers{" "}
+              <strong>
+                {settleTargetProp
+                  ? formatXlm(settleTargetProp.amount)
+                  : "the escrowed SEP-41 grant"}
+              </strong>{" "}
+              from contract custody to the recipient.
             </p>
           </div>
 
-          <div style={{ flex: "0 1 320px", minWidth: 260 }}>
+          <div style={{ flex: "0 1 340px", minWidth: 270 }}>
             {step4Tx && settledStatus && (
-              <div
-                className="mono-box"
-                style={{ marginBottom: 10, fontSize: 11.5 }}
-              >
-                <div
-                  style={{
-                    color:
-                      settledStatus === "Executed"
-                        ? "#34d399"
-                        : settledStatus === "Claimable"
-                          ? "#fbbf24"
-                          : "#fb7185",
-                  }}
-                >
-                  Outcome: {settledStatus}{" "}
-                  {settledStatus === "Executed"
-                    ? "(SEP-41 XLM Disbursed)"
-                    : settledStatus === "Claimable"
-                      ? "(Pull Payout Ready)"
-                      : "(Escrow Released)"}
+              <div className="mono-box" style={{ marginBottom: 10 }}>
+                <div className="mono-kv">
+                  <span>Status</span>
+                  <strong
+                    style={{
+                      color:
+                        settledStatus === "Executed"
+                          ? "var(--status-emerald)"
+                          : settledStatus === "Claimable"
+                            ? "var(--status-amber)"
+                            : "var(--status-crimson)",
+                    }}
+                  >
+                    {settledStatus}
+                  </strong>
                 </div>
-                <div>
-                  Tx:{" "}
+                <div className="mono-kv">
+                  <span>Payout Tx</span>
                   <a
+                    className="ext-link"
                     href={stellarExpertTxUrl(step4Tx)}
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenHex(step4Tx, 10, 8)} ↗
+                    {shortenHex(step4Tx, 10, 8)}
+                    <IconArrowUpRight size={11} />
                   </a>
                 </div>
               </div>
             )}
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-stellar"
               style={{ width: "100%" }}
               onClick={() => void runStep4Finalize()}
               disabled={
@@ -812,8 +938,8 @@ export function JudgeSandbox({
               {busyStep === "step4"
                 ? "Settling Grant on Stellar Testnet..."
                 : settleTargetProp && settleTargetProp.status !== "Active"
-                  ? `✓ Proposal #${settleTargetProp.id.toString()} Settled (${settleTargetProp.status})`
-                  : "4. Settle Proposal & Execute Grant"}
+                  ? `Proposal #${settleTargetProp.id.toString()} Settled (${settleTargetProp.status})`
+                  : "04. Settle Proposal & Execute SEP-41 Grant"}
             </button>
           </div>
         </div>

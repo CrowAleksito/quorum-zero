@@ -6,6 +6,7 @@ import {
   generateIdentity,
   parseIdentityNote,
 } from "@quorum-zero/sdk";
+import { IconArrowUpRight, IconKey, IconLock } from "./Icons";
 import { shortenHex, stellarExpertTxUrl } from "../utils/format";
 
 interface IdentityVaultProps {
@@ -43,7 +44,7 @@ export function IdentityVault({
   function confirmOverwriteIfEnrolled(actionLabel: string): boolean {
     if (leafIndex < 0) return true;
     return globalThis.confirm(
-      `Your current ZK identity is enrolled on-chain (Leaf #${leafIndex}). Make sure you copied your qz-note-v1 secret note before continuing.\n\nProceed to ${actionLabel}?`
+      `Your current ZK identity is enrolled on-chain (Leaf #${leafIndex}). Make sure you backed up your qz-note-v1 secret note before continuing.\n\nProceed to ${actionLabel}?`
     );
   }
 
@@ -125,9 +126,15 @@ export function IdentityVault({
     <div className="card">
       <div className="card-header">
         <div>
-          <h3 className="card-title">Local ZK Identity Vault (`qz-note-v1`)</h3>
+          <div className="section-eyebrow">Client-Side Secret Credential</div>
+          <h3 className="card-title">
+            Local ZK Identity Vault (<code>qz-note-v1</code>)
+          </h3>
           <p className="card-desc">
-            Your <code>(identitySecret, identityNullifier)</code> remain strictly inside browser storage. Only <code>Poseidon(secret, nullifier)</code> is registered in the on-chain Merkle census.
+            Your 254-bit <code>(identitySecret, identityNullifier)</code> remain
+            strictly in browser storage. Only the one-way hash{" "}
+            <code>Poseidon(secret, nullifier)</code> is published to the
+            Soroban Merkle census.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -136,6 +143,7 @@ export function IdentityVault({
             onClick={() => void handleGenerateNew()}
             disabled={busy}
           >
+            <IconKey size={14} />
             Generate Fresh Note
           </button>
           {identity && (
@@ -144,13 +152,14 @@ export function IdentityVault({
                 className="btn btn-sm"
                 onClick={() => setRevealNote((v) => !v)}
               >
+                <IconLock size={13} />
                 {revealNote ? "Hide Note" : "Reveal Note"}
               </button>
               <button
                 className="btn btn-sm"
                 onClick={() => void handleCopyNote()}
               >
-                {copied ? "Copied Note!" : "Copy Secret Note"}
+                {copied ? "Copied!" : "Copy Secret Note"}
               </button>
               <button
                 className="btn btn-danger btn-sm"
@@ -182,9 +191,13 @@ export function IdentityVault({
             <div className="mono-box">0x{identity.commitmentHex}</div>
 
             {revealNote && (
-              <div style={{ marginTop: 10 }}>
-                <div className="field-label" style={{ color: "var(--accent-amber)" }}>
-                  Secret Recovery Note (Keep Private — Grants Voting Rights)
+              <div style={{ marginTop: 12 }}>
+                <div
+                  className="field-label"
+                  style={{ color: "var(--status-amber)" }}
+                >
+                  Secret Recovery Note (Keep Private — Grants Anonymous Voting
+                  Power)
                 </div>
                 <div className="mono-box">{identity.note}</div>
               </div>
@@ -192,7 +205,7 @@ export function IdentityVault({
 
             <div
               style={{
-                marginTop: 10,
+                marginTop: 12,
                 display: "flex",
                 alignItems: "center",
                 gap: 10,
@@ -205,11 +218,11 @@ export function IdentityVault({
                 </span>
               ) : (
                 <>
-                  <span className="badge badge-active">
-                    Not Enrolled On-Chain Yet
+                  <span className="badge badge-cancelled">
+                    Unregistered Local Commitment
                   </span>
                   <button
-                    className="btn btn-primary btn-sm"
+                    className="btn btn-stellar btn-sm"
                     onClick={() => void handleRegisterOnChain()}
                     disabled={busy}
                   >
@@ -221,12 +234,14 @@ export function IdentityVault({
               )}
               {lastRegTx && (
                 <a
+                  className="ext-link"
                   href={stellarExpertTxUrl(lastRegTx)}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}
+                  style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}
                 >
-                  Enrollment Tx: {shortenHex(lastRegTx, 8, 6)} ↗
+                  Tx {shortenHex(lastRegTx, 8, 6)}
+                  <IconArrowUpRight size={11} />
                 </a>
               )}
             </div>
@@ -234,12 +249,12 @@ export function IdentityVault({
 
           <div>
             <div className="field-label">
-              Import Existing `qz-note-v1` Credential
+              Restore Portable qz-note-v1 Credential
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <input
                 className="input mono"
-                placeholder="qz-note-v1:<secretHex>:<nullifierHex>"
+                placeholder="qz-note-v1:<64-hex-secret>:<64-hex-nullifier>"
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
               />
@@ -254,17 +269,25 @@ export function IdentityVault({
           </div>
         </div>
       ) : (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 12,
+            flexWrap: "wrap",
+            alignItems: "center",
+          }}
+        >
           <button
-            className="btn btn-primary"
+            className="btn btn-stellar"
             onClick={() => void handleGenerateNew()}
           >
+            <IconKey size={15} />
             Initialize Local ZK Identity
           </button>
           <div style={{ display: "flex", gap: 8, flex: "1 1 320px" }}>
             <input
               className="input mono"
-              placeholder="Or import qz-note-v1:<secretHex>:<nullifierHex>"
+              placeholder="Or import qz-note-v1:<64-hex-secret>:<64-hex-nullifier>"
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
             />
