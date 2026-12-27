@@ -5,9 +5,16 @@ on:
     branches: ["main"]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   soroban-contract:
-    name: Soroban Protocol 30 Contract (Rust & Clippy & Tests)
+    name: Soroban Protocol 30 Contract (Rust, Clippy & Tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,18 +26,18 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Unit & E2E Groth16 + Poseidon tests
         run: cargo test --locked --all-targets
       - name: Build release WASM (< 64 KB check)
         run: |
-          cargo build --target wasm32v1-none --release
+          cargo build --locked --target wasm32v1-none --release
           SIZE=$(wc -c < target/wasm32v1-none/release/quorum_zero.wasm)
           echo "WASM size: ${SIZE} bytes"
           test "${SIZE}" -lt 65536
 
   sdk-and-web:
-    name: TypeScript SDK & Vite Production Web App
+    name: TypeScript SDK, ZK Artifact Parity & Production Web Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +48,11 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Verify ZK artifact & deployment manifest parity
+        run: |
+          cmp -s circuits/artifacts/quorum_vote.wasm apps/web/public/zk/quorum_vote.wasm
+          cmp -s circuits/artifacts/quorum_vote_final.zkey apps/web/public/zk/quorum_vote_final.zkey
+          cmp -s deployments/testnet.json apps/web/src/config/testnetDeployment.json
       - run: pnpm install --frozen-lockfile
       - run: pnpm sdk:test
       - run: pnpm typecheck

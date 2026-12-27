@@ -1,4 +1,5 @@
 import {
+  BN254_FR_MODULUS,
   assertCanonicalFr,
   bigintToHex32,
   bytesToBigInt,
@@ -7,6 +8,7 @@ import {
 } from "./poseidon.js";
 
 export const NOTE_PREFIX = "qz-note-v1";
+const STRICT_HEX32_RE = /^[0-9a-fA-F]{64}$/;
 
 export interface QuorumIdentity {
   secret: bigint;
@@ -17,17 +19,34 @@ export interface QuorumIdentity {
 }
 
 function randomCanonicalFieldElement(): bigint {
-  // 31 random bytes = 248 bits < 254-bit BN254 Fr modulus, zero modulo bias.
-  const buf = new Uint8Array(31);
-  globalThis.crypto.getRandomValues(buf);
-  const candidate = bytesToBigInt(buf);
-  return candidate === 0n ? 1n : candidate;
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+    throw new Error(
+      "Secure CSPRNG (globalThis.crypto.getRandomValues) is required to generate ZK identities"
+    );
+  }
+
+  // Full 254-bit uniform rejection sampling over [1, BN254_FR_MODULUS - 1] with zero modulo bias.
+  const buf = new Uint8Array(32);
+  for (let attempt = 0; attempt < 256; attempt++) {
+    cryptoObj.getRandomValues(buf);
+    // Mask top 2 bits so candidate < 2^254 (acceptance rate ~76.2% per draw against BN254 Fr).
+    buf[0] = (buf[0] ?? 0) & 0x3f;
+    const candidate = bytesToBigInt(buf);
+    if (candidate > 0n && candidate < BN254_FR_MODULUS) {
+      return candidate;
+    }
+  }
+  throw new Error("CSPRNG rejection sampling failed to produce a canonical BN254 scalar");
 }
 
 export async function identityFromSecrets(
   secret: bigint,
   nullifier: bigint
 ): Promise<QuorumIdentity> {
+  if (typeof secret !== "bigint" || typeof nullifier !== "bigint") {
+    throw new TypeError("Identity secret and nullifier must be bigints");
+  }
   if (secret <= 0n || nullifier <= 0n) {
     throw new RangeError("Identity secret and nullifier must be strictly positive");
   }
@@ -55,19 +74,25 @@ export async function generateIdentity(): Promise<QuorumIdentity> {
 }
 
 export async function parseIdentityNote(note: string): Promise<QuorumIdentity> {
+  if (typeof note !== "string") {
+    throw new TypeError("Identity note must be a string");
+  }
   const parts = note.trim().split(":");
   if (parts.length !== 3 || parts[0] !== NOTE_PREFIX) {
     throw new Error(
-      `Invalid QuorumZero note format; expected "${NOTE_PREFIX}:<secretHex>:<nullifierHex>"`
+      `Invalid QuorumZero note format; expected "${NOTE_PREFIX}:<64-hex-secret>:<64-hex-nullifier>"`
     );
   }
-  const secretBytes = hexToBytes(parts[1] ?? "");
-  const nullifierBytes = hexToBytes(parts[2] ?? "");
-  if (secretBytes.length !== 32 || nullifierBytes.length !== 32) {
-    throw new Error("Identity note secret and nullifier must each be 32-byte hex values");
+  const rawSecret = parts[1] ?? "";
+  const rawNullifier = parts[2] ?? "";
+  if (!STRICT_HEX32_RE.test(rawSecret) || !STRICT_HEX32_RE.test(rawNullifier)) {
+    throw new Error(
+      "Identity note secret and nullifier must each be exact 64-character hexadecimal strings"
+    );
   }
+
   return identityFromSecrets(
-    bytesToBigInt(secretBytes),
-    bytesToBigInt(nullifierBytes)
+    bytesToBigInt(hexToBytes(rawSecret)),
+    bytesToBigInt(hexToBytes(rawNullifier))
   );
 }

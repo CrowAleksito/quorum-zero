@@ -17,12 +17,23 @@ use soroban_sdk::{
 use crate::{
     errors::QuorumZeroError,
     types::{
-        DaoConfig, Groth16Proof, Proposal, ProposalStatus, TreasurySummary, VerificationKey,
-        VOTE_ABSTAIN, VOTE_AGAINST, VOTE_FOR,
+        DaoConfig, GovernancePolicy, Groth16Proof, Proposal, ProposalStatus, TreasurySummary,
+        VerificationKey, DEFAULT_MAX_DURATION_SECS, DEFAULT_SANDBOX_MAX_GRANT,
+        HARD_MAX_DURATION_SECS, MAX_DESCRIPTION_BYTES, MAX_LEAVES, MAX_TITLE_BYTES,
+        MIN_DURATION_ADMIN_SECS, MIN_DURATION_SANDBOX_SECS, VOTE_ABSTAIN, VOTE_AGAINST, VOTE_FOR,
     },
 };
 
 const MAX_LEAVES_PAGE: u32 = 256;
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminTransferred {
+    #[topic]
+    pub previous_admin: Address,
+    #[topic]
+    pub new_admin: Address,
+}
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,16 +105,38 @@ fn ensure_initialized(env: &Env) -> Result<(), QuorumZeroError> {
     Ok(())
 }
 
+fn default_policy_for_mode(open_registration: bool) -> GovernancePolicy {
+    if open_registration {
+        GovernancePolicy {
+            min_quorum: 1,
+            min_duration_secs: MIN_DURATION_SANDBOX_SECS,
+            max_duration_secs: DEFAULT_MAX_DURATION_SECS,
+            max_grant_amount: DEFAULT_SANDBOX_MAX_GRANT,
+        }
+    } else {
+        GovernancePolicy {
+            min_quorum: 1,
+            min_duration_secs: MIN_DURATION_ADMIN_SECS,
+            max_duration_secs: DEFAULT_MAX_DURATION_SECS,
+            max_grant_amount: 0,
+        }
+    }
+}
+
 fn compute_treasury_summary(env: &Env) -> TreasurySummary {
     let token = storage::get_token(env);
     let token_client = token::Client::new(env, &token);
-    let total_balance = token_client.balance(&env.current_contract_address());
-    let reserved_amount = storage::get_reserved_treasury(env);
-    let available_amount = total_balance.saturating_sub(reserved_amount);
+    let total_balance = token_client.balance(&env.current_contract_address()).max(0);
+    let locked = storage::get_reserved_treasury(env)
+        .saturating_add(storage::get_claimable_treasury(env))
+        .max(0);
+    // Clamp signed i128 at 0 so an external balance reduction (e.g. regulated SAC clawback)
+    // never yields negative `available_amount` or blocks 0-amount signal proposals.
+    let available_amount = total_balance.saturating_sub(locked).max(0);
     TreasurySummary {
         token,
         total_balance,
-        reserved_amount,
+        reserved_amount: locked,
         available_amount,
     }
 }
@@ -113,9 +146,9 @@ pub struct QuorumZeroContract;
 
 #[contractimpl]
 impl QuorumZeroContract {
-    /// Initializes QuorumZero with a SEP-41 treasury asset, BN254 Groth16 verification key
-    /// (defaults to the compiled QuorumVote(12) circuit key when `custom_vk` is `None`),
-    /// domain separator `domain_id`, and empty depth-12 Poseidon(2) Merkle tree.
+    /// Initializes QuorumZero with a SEP-41 treasury asset, BN254 Groth16 verification key,
+    /// domain separator `domain_id`, governance safety policy, and empty depth-12 Poseidon(2)
+    /// Merkle tree.
     pub fn __constructor(
         env: Env,
         admin: Address,
@@ -140,8 +173,10 @@ impl QuorumZeroContract {
         storage::set_token(&env, &token);
         storage::set_domain_id(&env, domain_id);
         storage::set_open_registration(&env, open_registration);
+        storage::set_governance_policy(&env, &default_policy_for_mode(open_registration));
         storage::set_vk(&env, &vk);
         storage::set_reserved_treasury(&env, 0);
+        storage::set_claimable_treasury(&env, 0);
         storage::set_proposal_count(&env, 0);
         storage::set_whitelisted(&env, &admin, true);
         merkle::init_tree(&env);
@@ -149,8 +184,48 @@ impl QuorumZeroContract {
         storage::bump_instance(&env);
     }
 
-    /// Admin-only: adds or removes a member address from the census whitelist (used when
-    /// `open_registration == false`).
+    /// Rotates the DAO administrator requiring dual authorization from both current and new admin
+    /// to prevent accidental transfer to an unowned or mistyped address.
+    pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), QuorumZeroError> {
+        ensure_initialized(&env)?;
+        let current_admin = storage::get_admin(&env);
+        current_admin.require_auth();
+        new_admin.require_auth();
+
+        storage::set_admin(&env, &new_admin);
+        storage::set_whitelisted(&env, &new_admin, true);
+        env.events().publish_event(&AdminTransferred {
+            previous_admin: current_admin,
+            new_admin,
+        });
+        Ok(())
+    }
+
+    /// Admin-only: configures DAO proposal bounds (`min_quorum`, `min_duration_secs`,
+    /// `max_duration_secs`, `max_grant_amount`).
+    pub fn set_governance_policy(
+        env: Env,
+        policy: GovernancePolicy,
+    ) -> Result<(), QuorumZeroError> {
+        ensure_initialized(&env)?;
+        let admin = storage::get_admin(&env);
+        admin.require_auth();
+
+        if policy.min_quorum == 0
+            || policy.min_quorum > MAX_LEAVES
+            || policy.min_duration_secs == 0
+            || policy.max_duration_secs < policy.min_duration_secs
+            || policy.max_duration_secs > HARD_MAX_DURATION_SECS
+            || policy.max_grant_amount < 0
+        {
+            return Err(QuorumZeroError::InvalidProposalConfig);
+        }
+
+        storage::set_governance_policy(&env, &policy);
+        Ok(())
+    }
+
+    /// Admin-only: adds or removes a member address from the census & proposal whitelist.
     pub fn whitelist_member(
         env: Env,
         member: Address,
@@ -166,13 +241,15 @@ impl QuorumZeroContract {
         Ok(())
     }
 
-    /// Admin-only: toggles between `AdminGated` (`false`) and `OpenSandbox` (`true`) registration.
+    /// Admin-only: toggles between `AdminGated` (`false`) and `OpenSandbox` (`true`) registration,
+    /// updating default governance safety floors accordingly.
     pub fn set_registration_mode(env: Env, open_registration: bool) -> Result<(), QuorumZeroError> {
         ensure_initialized(&env)?;
         let admin = storage::get_admin(&env);
         admin.require_auth();
 
         storage::set_open_registration(&env, open_registration);
+        storage::set_governance_policy(&env, &default_policy_for_mode(open_registration));
         Ok(())
     }
 
@@ -186,10 +263,7 @@ impl QuorumZeroContract {
         ensure_initialized(&env)?;
         caller.require_auth();
 
-        if !storage::is_open_registration(&env)
-            && !storage::is_whitelisted(&env, &caller)
-            && caller != storage::get_admin(&env)
-        {
+        if !storage::is_open_registration(&env) && !storage::is_whitelisted(&env, &caller) {
             return Err(QuorumZeroError::MemberNotWhitelisted);
         }
 
@@ -260,20 +334,55 @@ impl QuorumZeroContract {
         ensure_initialized(&env)?;
         proposer.require_auth();
 
-        let is_authorized = storage::is_open_registration(&env)
+        let open_mode = storage::is_open_registration(&env);
+        // In AdminGated mode, authorization requires active whitelist or admin status
+        // so `whitelist_member(member, false)` immediately revokes proposal privileges.
+        let is_authorized = open_mode
             || proposer == storage::get_admin(&env)
-            || storage::get_registered_member(&env, &proposer).is_some()
             || storage::is_whitelisted(&env, &proposer);
         if !is_authorized {
             return Err(QuorumZeroError::Unauthorized);
         }
 
-        if title.is_empty() || duration_secs == 0 || quorum == 0 {
+        if title.is_empty()
+            || title.len() > MAX_TITLE_BYTES
+            || description.len() > MAX_DESCRIPTION_BYTES
+        {
             return Err(QuorumZeroError::InvalidProposalConfig);
         }
         if amount < 0 {
             return Err(QuorumZeroError::InvalidAmount);
         }
+
+        let policy = storage::get_governance_policy(&env);
+        let leaf_count = storage::get_leaf_count(&env);
+
+        if duration_secs < policy.min_duration_secs
+            || duration_secs > policy.max_duration_secs
+            || quorum < policy.min_quorum
+            || quorum > MAX_LEAVES
+        {
+            return Err(QuorumZeroError::InvalidProposalConfig);
+        }
+
+        // In production AdminGated mode, enforce a census-majority quorum floor and forbid
+        // unreachable quorums (> leaf_count) so a single member can neither 1-of-N rug-pull
+        // nor permanently lock escrow with an impossible quorum.
+        if !open_mode {
+            let majority_floor = (leaf_count / 2) + 1;
+            if leaf_count == 0 || quorum > leaf_count || quorum < majority_floor {
+                return Err(QuorumZeroError::InvalidProposalConfig);
+            }
+        }
+
+        if policy.max_grant_amount > 0 && amount > policy.max_grant_amount {
+            return Err(QuorumZeroError::ProposalGrantExceedsCap);
+        }
+
+        let created_at = env.ledger().timestamp();
+        let deadline = created_at
+            .checked_add(duration_secs)
+            .ok_or(QuorumZeroError::InvalidProposalConfig)?;
 
         let summary = compute_treasury_summary(&env);
         if amount > summary.available_amount {
@@ -281,15 +390,14 @@ impl QuorumZeroContract {
         }
 
         if amount > 0 {
-            storage::set_reserved_treasury(&env, summary.reserved_amount + amount);
+            let current_reserved = storage::get_reserved_treasury(&env);
+            storage::set_reserved_treasury(&env, current_reserved + amount);
         }
 
         let proposal_id = storage::get_proposal_count(&env) + 1;
         let domain_id = storage::get_domain_id(&env);
         let external_nullifier = merkle::compute_external_nullifier(&env, domain_id, proposal_id);
         let snapshot_root = storage::get_current_root(&env);
-        let created_at = env.ledger().timestamp();
-        let deadline = created_at.saturating_add(duration_secs);
 
         let proposal = Proposal {
             id: proposal_id,
@@ -300,6 +408,7 @@ impl QuorumZeroContract {
             amount,
             external_nullifier: external_nullifier.clone(),
             snapshot_root,
+            snapshot_member_count: leaf_count,
             created_at,
             deadline,
             quorum,
@@ -326,12 +435,54 @@ impl QuorumZeroContract {
         Ok(proposal_id)
     }
 
+    /// Cancels an active proposal and immediately unlocks its escrowed SEP-41 funds.
+    /// Callable by `admin` at any time prior to settlement, or by `proposal.proposer`
+    /// before any ballot has been cast.
+    pub fn cancel_proposal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+    ) -> Result<ProposalStatus, QuorumZeroError> {
+        ensure_initialized(&env)?;
+        caller.require_auth();
+
+        let mut proposal =
+            storage::get_proposal(&env, proposal_id).ok_or(QuorumZeroError::ProposalNotFound)?;
+        if proposal.status != ProposalStatus::Active {
+            return Err(QuorumZeroError::ProposalAlreadyFinalized);
+        }
+
+        let total_votes = proposal
+            .for_votes
+            .saturating_add(proposal.against_votes)
+            .saturating_add(proposal.abstain_votes);
+        let is_admin = caller == storage::get_admin(&env);
+        let is_proposer_pre_vote = caller == proposal.proposer && total_votes == 0;
+        if !is_admin && !is_proposer_pre_vote {
+            return Err(QuorumZeroError::ProposalNotCancellable);
+        }
+
+        if proposal.amount > 0 {
+            let reserved = storage::get_reserved_treasury(&env);
+            storage::set_reserved_treasury(&env, reserved.saturating_sub(proposal.amount).max(0));
+        }
+
+        proposal.status = ProposalStatus::Cancelled;
+        storage::set_proposal(&env, &proposal);
+
+        env.events().publish_event(&ProposalFinalized {
+            proposal_id,
+            status: ProposalStatus::Cancelled,
+            recipient: proposal.recipient,
+            amount: proposal.amount,
+        });
+
+        Ok(ProposalStatus::Cancelled)
+    }
+
     /// Casts a zero-knowledge anonymous ballot verified on-chain via BN254 Groth16 multi-pairing.
     ///
-    /// Note: Intentionally accepts NO `voter: Address` and performs NO `require_auth()`.
-    /// Authorization comes strictly from the ZK proof over `(merkle_root, nullifier_hash,
-    /// external_nullifier, vote_choice)`, allowing submission through any zero-link ephemeral
-    /// burner account or fee relayer.
+    /// Accepts NO `voter: Address` and performs NO `require_auth()`.
     pub fn cast_vote(
         env: Env,
         proposal_id: u64,
@@ -354,15 +505,20 @@ impl QuorumZeroContract {
             return Err(QuorumZeroError::InvalidVoteChoice);
         }
 
-        // Enforce strict `< r` canonicality BEFORE checking nullifier storage or roots
-        // to block `nullifier + r` scalar-aliasing double-vote attacks.
         groth16::ensure_canonical_fr(&env, &merkle_root)?;
         groth16::ensure_canonical_fr(&env, &nullifier_hash)?;
 
         if storage::has_nullifier(&env, proposal_id, &nullifier_hash) {
             return Err(QuorumZeroError::NullifierAlreadyUsed);
         }
-        if !merkle::is_known_root(&env, &merkle_root) {
+
+        // Always accept `proposal.snapshot_root` (immune to 32-root ring eviction).
+        // In AdminGated mode, strictly enforce `snapshot_root` to prevent post-proposal census
+        // stuffing; in OpenSandbox mode, also allow roots from the 32-root ring buffer so newly
+        // enrolled hackathon judges can immediately vote on pre-seeded proposals.
+        let root_valid = merkle_root == proposal.snapshot_root
+            || (storage::is_open_registration(&env) && merkle::is_known_root(&env, &merkle_root));
+        if !root_valid {
             return Err(QuorumZeroError::UnknownMerkleRoot);
         }
 
@@ -400,9 +556,10 @@ impl QuorumZeroContract {
         Ok(())
     }
 
-    /// Permissionlessly settles a proposal once its voting window expires (or immediately once
-    /// `for_votes >= quorum` and `for_votes > against_votes` when `allow_early_finalize` is set).
-    /// Automatically disburses escrowed SEP-41 grant funds on approval or unlocks them on defeat.
+    /// Permissionlessly settles a proposal once its voting window expires, or early once quorum
+    /// is met (requiring mathematically irreversible census majority in `AdminGated` mode).
+    /// Attempts immediate SEP-41 payout via `try_transfer`; if the recipient lacks a trustline
+    /// or cannot receive inline, transitions to `Claimable` so settlement never bricks.
     pub fn finalize_proposal(
         env: Env,
         proposal_id: u64,
@@ -424,8 +581,12 @@ impl QuorumZeroContract {
         let approved = quorum_met && proposal.for_votes > proposal.against_votes;
 
         let deadline_passed = now > proposal.deadline;
-        let early_ready =
-            proposal.allow_early_finalize && approved && proposal.for_votes >= proposal.quorum;
+        let irreversible_majority = storage::is_open_registration(&env)
+            || proposal.for_votes > (proposal.snapshot_member_count / 2);
+        let early_ready = proposal.allow_early_finalize
+            && approved
+            && proposal.for_votes >= proposal.quorum
+            && irreversible_majority;
 
         if !deadline_passed && !early_ready {
             return Err(QuorumZeroError::VotingStillActive);
@@ -433,26 +594,36 @@ impl QuorumZeroContract {
 
         if proposal.amount > 0 {
             let reserved = storage::get_reserved_treasury(&env);
-            storage::set_reserved_treasury(&env, reserved.saturating_sub(proposal.amount));
+            storage::set_reserved_treasury(&env, reserved.saturating_sub(proposal.amount).max(0));
         }
 
         let final_status = if approved {
-            ProposalStatus::Executed
+            if proposal.amount > 0 {
+                let token_addr = storage::get_token(&env);
+                let token_client = token::Client::new(&env, &token_addr);
+                if token_client
+                    .try_transfer(
+                        &env.current_contract_address(),
+                        &proposal.recipient,
+                        &proposal.amount,
+                    )
+                    .is_ok()
+                {
+                    ProposalStatus::Executed
+                } else {
+                    let claimable = storage::get_claimable_treasury(&env);
+                    storage::set_claimable_treasury(&env, claimable + proposal.amount);
+                    ProposalStatus::Claimable
+                }
+            } else {
+                ProposalStatus::Executed
+            }
         } else {
             ProposalStatus::Defeated
         };
+
         proposal.status = final_status;
         storage::set_proposal(&env, &proposal);
-
-        if final_status == ProposalStatus::Executed && proposal.amount > 0 {
-            let token_addr = storage::get_token(&env);
-            let token_client = token::Client::new(&env, &token_addr);
-            token_client.transfer(
-                &env.current_contract_address(),
-                &proposal.recipient,
-                &proposal.amount,
-            );
-        }
 
         env.events().publish_event(&ProposalFinalized {
             proposal_id,
@@ -464,7 +635,44 @@ impl QuorumZeroContract {
         Ok(final_status)
     }
 
-    // --- Read-Only Query Endpoints (RPC Simulation Friendly, No External Indexer Needed) ---
+    /// Pull-payout fallback for `Claimable` grants whose initial push transfer failed
+    /// (e.g., recipient added their SEP-41 trustline after proposal finalization).
+    pub fn claim_grant(env: Env, proposal_id: u64) -> Result<ProposalStatus, QuorumZeroError> {
+        ensure_initialized(&env)?;
+
+        let mut proposal =
+            storage::get_proposal(&env, proposal_id).ok_or(QuorumZeroError::ProposalNotFound)?;
+        if proposal.status != ProposalStatus::Claimable {
+            return Err(QuorumZeroError::GrantNotClaimable);
+        }
+
+        let claimable = storage::get_claimable_treasury(&env);
+        storage::set_claimable_treasury(&env, claimable.saturating_sub(proposal.amount).max(0));
+
+        proposal.status = ProposalStatus::Executed;
+        storage::set_proposal(&env, &proposal);
+
+        if proposal.amount > 0 {
+            let token_addr = storage::get_token(&env);
+            let token_client = token::Client::new(&env, &token_addr);
+            token_client.transfer(
+                &env.current_contract_address(),
+                &proposal.recipient,
+                &proposal.amount,
+            );
+        }
+
+        env.events().publish_event(&ProposalFinalized {
+            proposal_id,
+            status: ProposalStatus::Executed,
+            recipient: proposal.recipient,
+            amount: proposal.amount,
+        });
+
+        Ok(ProposalStatus::Executed)
+    }
+
+    // --- Read-Only Query Endpoints ---
 
     pub fn get_config(env: Env) -> Result<DaoConfig, QuorumZeroError> {
         ensure_initialized(&env)?;
@@ -477,6 +685,11 @@ impl QuorumZeroContract {
             current_root: storage::get_current_root(&env),
             proposal_count: storage::get_proposal_count(&env),
         })
+    }
+
+    pub fn get_governance_policy(env: Env) -> Result<GovernancePolicy, QuorumZeroError> {
+        ensure_initialized(&env)?;
+        Ok(storage::get_governance_policy(&env))
     }
 
     pub fn get_root(env: Env) -> Result<U256, QuorumZeroError> {
@@ -494,20 +707,12 @@ impl QuorumZeroContract {
         let total = storage::get_leaf_count(&env);
         let capped = limit.min(MAX_LEAVES_PAGE);
         let end = start.saturating_add(capped).min(total);
-
-        let mut out = Vec::new(&env);
-        let mut idx = start;
-        while idx < end {
-            if let Some(leaf) = storage::get_leaf(&env, idx) {
-                out.push_back(leaf);
-            }
-            idx += 1;
-        }
-        Ok(out)
+        storage::get_leaves_range(&env, start, end)
     }
 
     pub fn is_known_root(env: Env, root: U256) -> Result<bool, QuorumZeroError> {
         ensure_initialized(&env)?;
+        groth16::ensure_canonical_fr(&env, &root)?;
         Ok(merkle::is_known_root(&env, &root))
     }
 
@@ -530,6 +735,7 @@ impl QuorumZeroContract {
         nullifier_hash: U256,
     ) -> Result<bool, QuorumZeroError> {
         ensure_initialized(&env)?;
+        groth16::ensure_canonical_fr(&env, &nullifier_hash)?;
         Ok(storage::has_nullifier(&env, proposal_id, &nullifier_hash))
     }
 

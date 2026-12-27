@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Keypair } from "@stellar/stellar-sdk";
 import {
   BN254_FR_MODULUS,
   type GeneratedVoteProof,
+  type ProposalStatusLabel,
   type ProposalView,
   type QuorumIdentity,
   type QuorumZeroClient,
   QuorumZeroContractError,
   VoteChoice,
+  computeExternalNullifier,
+  computeNullifierHash,
   createEphemeralBurnerAccount,
   createKeypairSigner,
   generateIdentity,
@@ -15,6 +18,7 @@ import {
 } from "@quorum-zero/sdk";
 import type { ProofReceiptMeta } from "./ProofInspector";
 import {
+  STROOPS_PER_XLM,
   formatXlm,
   shortenAddress,
   shortenHex,
@@ -32,6 +36,8 @@ interface JudgeSandboxProps {
 
 const ZK_WASM_URL = `${import.meta.env.BASE_URL}zk/quorum_vote.wasm`;
 const ZK_ZKEY_URL = `${import.meta.env.BASE_URL}zk/quorum_vote_final.zkey`;
+const SANDBOX_GRANT_STROOPS = 50n * STROOPS_PER_XLM;
+const AUTO_TOPUP_STROOPS = 500n * STROOPS_PER_XLM;
 
 export function JudgeSandbox({
   client,
@@ -41,14 +47,30 @@ export function JudgeSandbox({
   onProofGenerated,
 }: JudgeSandboxProps) {
   const activeProposals = proposals.filter((p) => p.status === "Active");
+  // Prefer an active proposal that a single judge vote can immediately take to early-finalize quorum
   const preferredProposal =
-    activeProposals.find((p) => p.quorum === 1 && p.allowEarlyFinalize) ??
+    activeProposals.find(
+      (p) =>
+        p.allowEarlyFinalize &&
+        p.forVotes + 1 >= p.quorum &&
+        p.forVotes + 1 > p.againstVotes
+    ) ??
     activeProposals[0] ??
     null;
 
   const [selectedProposalId, setSelectedProposalId] = useState<string>(
     preferredProposal ? preferredProposal.id.toString() : ""
   );
+
+  useEffect(() => {
+    if (
+      preferredProposal &&
+      !activeProposals.some((p) => p.id.toString() === selectedProposalId)
+    ) {
+      setSelectedProposalId(preferredProposal.id.toString());
+    }
+  }, [activeProposals, preferredProposal, selectedProposalId]);
+
   const targetProposal =
     activeProposals.find((p) => p.id.toString() === selectedProposalId) ??
     preferredProposal;
@@ -70,6 +92,12 @@ export function JudgeSandbox({
   const [burnerPub, setBurnerPub] = useState<string | null>(null);
   const [step2Tx, setStep2Tx] = useState<string | null>(null);
 
+  // Cached unspent FOR(1) proof dedicated to pure single-variable Attack B (ballotFlip)
+  const [unspentFlipFixture, setUnspentFlipFixture] = useState<{
+    proposalId: bigint;
+    proof: GeneratedVoteProof;
+  } | null>(null);
+
   // Step 3 attack lab results
   const [attackResults, setAttackResults] = useState<Record<string, string>>(
     {}
@@ -77,12 +105,35 @@ export function JudgeSandbox({
 
   // Step 4 settlement state
   const [step4Tx, setStep4Tx] = useState<string | null>(null);
-  const [settledStatus, setSettledStatus] = useState<string | null>(null);
+  const [settledStatus, setSettledStatus] =
+    useState<ProposalStatusLabel | null>(null);
 
-  async function runStep1Enroll(): Promise<{
-    kp: Keypair;
-    id: QuorumIdentity;
-  }> {
+  async function spawnSandboxProposalWithAutoFunding(
+    kp: Keypair,
+    title: string
+  ): Promise<bigint> {
+    const signer = createKeypairSigner(kp);
+    const summary = await client.getTreasurySummary();
+    if (summary.availableAmount < SANDBOX_GRANT_STROOPS) {
+      await client.fundTreasury(signer, kp.publicKey(), AUTO_TOPUP_STROOPS);
+    }
+    const created = await client.createProposal(signer, {
+      proposer: kp.publicKey(),
+      title,
+      description:
+        "Autonomous 50 XLM SEP-41 escrow grant created for 1-click judge verification on Stellar Testnet.",
+      recipient: kp.publicKey(),
+      amountStroops: SANDBOX_GRANT_STROOPS,
+      durationSecs: 7n * 24n * 3600n,
+      quorum: 1,
+      allowEarlyFinalize: true,
+    });
+    return created.returnValue;
+  }
+
+  async function runStep1Enroll(options?: {
+    rethrow?: boolean;
+  }): Promise<{ kp: Keypair; id: QuorumIdentity } | null> {
     setBusyStep("step1");
     setErrorMsg(null);
     try {
@@ -98,11 +149,23 @@ export function JudgeSandbox({
       setSandboxIdentity(id);
       setEnrolledLeafIdx(res.returnValue);
       setStep1Tx(res.txHash);
+      // Reset all downstream state tied to previous identity
       setVoteProof(null);
+      setVotedProposalId(null);
+      setBurnerPub(null);
       setStep2Tx(null);
+      setUnspentFlipFixture(null);
       setAttackResults({});
+      setStep4Tx(null);
+      setSettledStatus(null);
       await onRefresh();
       return { kp, id };
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (options?.rethrow) {
+        throw err;
+      }
+      return null;
     } finally {
       setBusyStep(null);
     }
@@ -121,7 +184,9 @@ export function JudgeSandbox({
       return;
     }
     if (!pId) {
-      setErrorMsg("No active proposal selected — click 'Spawn Fresh 50 XLM Judge Proposal' first.");
+      setErrorMsg(
+        "No active proposal selected — click '+ Spawn Fresh 50 XLM Judge Proposal' first."
+      );
       return;
     }
 
@@ -132,6 +197,8 @@ export function JudgeSandbox({
       const generated = await generateVoteProof({
         identity: activeId,
         leaves,
+        contractId: client.contractId,
+        networkPassphrase: client.networkPassphrase,
         domainId,
         proposalId: pId,
         voteChoice: VoteChoice.For,
@@ -149,8 +216,10 @@ export function JudgeSandbox({
 
       setVoteProof(generated);
       setVotedProposalId(pId);
+      setSelectedProposalId(pId.toString());
       setBurnerPub(receipt.burnerAddress);
       setStep2Tx(receipt.txHash);
+      setAttackResults({});
       setSettledStatus(null);
       setStep4Tx(null);
 
@@ -172,23 +241,25 @@ export function JudgeSandbox({
   async function handleOneClickAutonomousFlow() {
     setErrorMsg(null);
     try {
-      let propId = targetProposal?.id;
-      const { kp, id } = await runStep1Enroll();
+      const enrolled = await runStep1Enroll({ rethrow: true });
+      if (!enrolled) return;
+      const { kp, id } = enrolled;
+
+      // Ensure we vote on an active proposal that reaches quorum in 1 vote
+      const singleVoteReady = activeProposals.find(
+        (p) =>
+          p.allowEarlyFinalize &&
+          p.forVotes + 1 >= p.quorum &&
+          p.forVotes + 1 > p.againstVotes
+      );
+      let propId = singleVoteReady?.id;
+
       if (!propId) {
         setBusyStep("spawnProposal");
-        const signer = createKeypairSigner(kp);
-        const created = await client.createProposal(signer, {
-          proposer: kp.publicKey(),
-          title: "Live Judge Sandbox Verification Grant",
-          description:
-            "Autonomous 50 XLM SEP-41 escrow grant created for 1-click judge verification on Stellar Testnet.",
-          recipient: kp.publicKey(),
-          amountStroops: 50n * 10_000_000n,
-          durationSecs: 7n * 24n * 3600n,
-          quorum: 1,
-          allowEarlyFinalize: true,
-        });
-        propId = created.returnValue;
+        propId = await spawnSandboxProposalWithAutoFunding(
+          kp,
+          "Live Judge Sandbox Verification Grant"
+        );
         setSelectedProposalId(propId.toString());
         await onRefresh();
       }
@@ -205,19 +276,11 @@ export function JudgeSandbox({
     try {
       const kp = sandboxKeypair ?? (await createEphemeralBurnerAccount());
       if (!sandboxKeypair) setSandboxKeypair(kp);
-      const signer = createKeypairSigner(kp);
-      const res = await client.createProposal(signer, {
-        proposer: kp.publicKey(),
-        title: `Judge Live Grant Evaluation #${proposals.length + 1}`,
-        description:
-          "50 XLM SEP-41 escrowed grant proposal with quorum=1 for instant anonymous ZK voting & payout verification.",
-        recipient: kp.publicKey(),
-        amountStroops: 50n * 10_000_000n,
-        durationSecs: 7n * 24n * 3600n,
-        quorum: 1,
-        allowEarlyFinalize: true,
-      });
-      setSelectedProposalId(res.returnValue.toString());
+      const newId = await spawnSandboxProposalWithAutoFunding(
+        kp,
+        `Judge Live Grant Evaluation #${proposals.length + 1}`
+      );
+      setSelectedProposalId(newId.toString());
       await onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -226,14 +289,88 @@ export function JudgeSandbox({
     }
   }
 
+  /**
+   * Obtains a genuine, unspent `FOR (1)` Groth16 proof on an active proposal where
+   * `sandboxIdentity`'s nullifier has NOT been spent yet, so Attack B (`ballotFlip`)
+   * modifies ONLY `voteChoice` (1 -> 0) with zero confounding changes to `nullifierHash`.
+   */
+  async function ensureUnspentBallotFlipFixture(
+    kp: Keypair,
+    id: QuorumIdentity
+  ): Promise<{ proposalId: bigint; proof: GeneratedVoteProof }> {
+    if (unspentFlipFixture) {
+      const prop = proposals.find((p) => p.id === unspentFlipFixture.proposalId);
+      if (prop && prop.status === "Active") {
+        const spent = await client.hasNullifier(
+          unspentFlipFixture.proposalId,
+          unspentFlipFixture.proof.nullifierHash
+        );
+        if (!spent) {
+          return unspentFlipFixture;
+        }
+      }
+    }
+
+    let candidateProposalId: bigint | null = null;
+    for (const p of activeProposals) {
+      if (p.id === votedProposalId) continue;
+      const extNull = await computeExternalNullifier(domainId, p.id, {
+        contractId: client.contractId,
+        networkPassphrase: client.networkPassphrase,
+      });
+      const nullHash = await computeNullifierHash(id.nullifier, extNull);
+      const spent = await client.hasNullifier(p.id, nullHash);
+      if (!spent) {
+        candidateProposalId = p.id;
+        break;
+      }
+    }
+
+    if (!candidateProposalId) {
+      candidateProposalId = await spawnSandboxProposalWithAutoFunding(
+        kp,
+        "Adversarial Relayer Ballot-Flip Target Proposal"
+      );
+      await onRefresh();
+    }
+
+    const leaves = await client.getAllLeaves();
+    const freshProof = await generateVoteProof({
+      identity: id,
+      leaves,
+      contractId: client.contractId,
+      networkPassphrase: client.networkPassphrase,
+      domainId,
+      proposalId: candidateProposalId,
+      voteChoice: VoteChoice.For,
+      wasmSource: ZK_WASM_URL,
+      zkeySource: ZK_ZKEY_URL,
+    });
+
+    const fixture = { proposalId: candidateProposalId, proof: freshProof };
+    setUnspentFlipFixture(fixture);
+    return fixture;
+  }
+
   async function runAttackSimulation(
     kind: "doubleVote" | "ballotFlip" | "scalarAlias"
   ) {
-    if (!voteProof || !votedProposalId || !sandboxKeypair) return;
+    if (!voteProof || !votedProposalId || !sandboxKeypair || !sandboxIdentity) {
+      return;
+    }
     setBusyStep(kind);
     try {
       const signer = createKeypairSigner(sandboxKeypair);
       if (kind === "doubleVote") {
+        // If the judge already finalized votedProposalId in Step 4, report clearly or test against active state
+        const votedProp = proposals.find((p) => p.id === votedProposalId);
+        if (votedProp && votedProp.status !== "Active") {
+          setAttackResults((prev) => ({
+            ...prev,
+            doubleVote: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 3 before Step 4 (or click ⚡ Run 1-Click) to test live #18 NullifierAlreadyUsed.`,
+          }));
+          return;
+        }
         await client.castVoteWithSigner(signer, sandboxKeypair.publicKey(), {
           proposalId: votedProposalId,
           nullifierHash: voteProof.nullifierHash,
@@ -242,15 +379,28 @@ export function JudgeSandbox({
           proof: voteProof.proof,
         });
       } else if (kind === "ballotFlip") {
-        // Keep valid proof (A, B, C) for FOR(1), but malicious relayer submits AGAINST(0)
+        // Pure single-variable test: genuine unspent FOR(1) proof + unspent nullifierHash,
+        // with ONLY `voteChoice` tampered by the relayer from `1` (FOR) to `0` (AGAINST).
+        const unspent = await ensureUnspentBallotFlipFixture(
+          sandboxKeypair,
+          sandboxIdentity
+        );
         await client.castVoteWithSigner(signer, sandboxKeypair.publicKey(), {
-          proposalId: votedProposalId,
-          nullifierHash: voteProof.nullifierHash + 1n, // unused nullifier so pairing check itself runs!
+          proposalId: unspent.proposalId,
+          nullifierHash: unspent.proof.nullifierHash,
           voteChoice: VoteChoice.Against,
-          merkleRoot: voteProof.merkleRoot,
-          proof: voteProof.proof,
+          merkleRoot: unspent.proof.merkleRoot,
+          proof: unspent.proof.proof,
         });
       } else {
+        const votedProp = proposals.find((p) => p.id === votedProposalId);
+        if (votedProp && votedProp.status !== "Active") {
+          setAttackResults((prev) => ({
+            ...prev,
+            scalarAlias: `Proposal #${votedProposalId.toString()} is already ${votedProp.status} (#16 ProposalAlreadyFinalized). Run Step 3 before Step 4 (or click ⚡ Run 1-Click) to test live #8 NonCanonicalFieldElement.`,
+          }));
+          return;
+        }
         // Add BN254 Fr modulus `r` so `nullifier + r === nullifier (mod r)` in Fr arithmetic
         await client.castVoteWithSigner(signer, sandboxKeypair.publicKey(), {
           proposalId: votedProposalId,
@@ -284,6 +434,7 @@ export function JudgeSandbox({
     setErrorMsg(null);
     try {
       const kp = sandboxKeypair ?? (await createEphemeralBurnerAccount());
+      if (!sandboxKeypair) setSandboxKeypair(kp);
       const signer = createKeypairSigner(kp);
       const res = await client.finalizeProposal(signer, kp.publicKey(), pId);
       setStep4Tx(res.txHash);
@@ -295,6 +446,11 @@ export function JudgeSandbox({
       setBusyStep(null);
     }
   }
+
+  const settleTargetId = votedProposalId ?? targetProposal?.id ?? null;
+  const settleTargetProp = settleTargetId
+    ? proposals.find((p) => p.id === settleTargetId) ?? null
+    : null;
 
   return (
     <div className="card card-highlight">
@@ -311,7 +467,7 @@ export function JudgeSandbox({
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button
             className="btn btn-sm"
-            onClick={handleSpawnJudgeProposal}
+            onClick={() => void handleSpawnJudgeProposal()}
             disabled={busyStep !== null}
           >
             {busyStep === "spawnProposal"
@@ -320,10 +476,12 @@ export function JudgeSandbox({
           </button>
           <button
             className="btn btn-primary"
-            onClick={handleOneClickAutonomousFlow}
+            onClick={() => void handleOneClickAutonomousFlow()}
             disabled={busyStep !== null}
           >
-            {busyStep === "step1" || busyStep === "step2"
+            {busyStep === "step1" ||
+            busyStep === "step2" ||
+            busyStep === "spawnProposal"
               ? "Executing Live ZK Pipeline..."
               : "⚡ Run 1-Click Live ZK Enrollment + Anonymous Vote"}
           </button>
@@ -339,7 +497,15 @@ export function JudgeSandbox({
         </div>
       )}
 
-      <div style={{ marginBottom: 16, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div
+        style={{
+          marginBottom: 16,
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
         <span className="field-label" style={{ margin: 0 }}>
           Target Active Proposal:
         </span>
@@ -359,7 +525,7 @@ export function JudgeSandbox({
           </select>
         ) : (
           <span style={{ fontSize: 13, color: "var(--accent-amber)" }}>
-            All current proposals are settled — click "+ Spawn Fresh 50 XLM Judge Proposal" or "⚡ Run 1-Click" to create one automatically!
+            All current proposals are settled — click &quot;+ Spawn Fresh 50 XLM Judge Proposal&quot; or &quot;⚡ Run 1-Click&quot; to create one automatically!
           </span>
         )}
       </div>
@@ -377,7 +543,10 @@ export function JudgeSandbox({
           </div>
           <div>
             {step1Tx && sandboxKeypair && (
-              <div className="mono-box" style={{ marginBottom: 10, fontSize: 11.5 }}>
+              <div
+                className="mono-box"
+                style={{ marginBottom: 10, fontSize: 11.5 }}
+              >
                 <div>
                   Member:{" "}
                   <a
@@ -404,7 +573,7 @@ export function JudgeSandbox({
             <button
               className="btn btn-sm"
               style={{ width: "100%" }}
-              onClick={() => runStep1Enroll()}
+              onClick={() => void runStep1Enroll()}
               disabled={busyStep !== null}
             >
               {busyStep === "step1"
@@ -419,17 +588,24 @@ export function JudgeSandbox({
         {/* STEP 2 */}
         <div className={`step-box ${step2Tx ? "done" : ""}`}>
           <div>
-            <div className="step-num">Step 2 · BN254 Groth16 + Zero-Link Burner</div>
+            <div className="step-num">
+              Step 2 · BN254 Groth16 + Zero-Link Burner
+            </div>
             <h4>Prove in Browser & Cast Ballot</h4>
             <p>
-              Generates a Groth16 proof locally via <code>snarkjs</code> WASM, spawns an unrelated disposable burner account, and verifies via <code>bn254().pairing_check()</code>.
+              Generates a domain-bound Groth16 proof locally via{" "}
+              <code>snarkjs</code> WASM, spawns an unrelated disposable burner account, and verifies via <code>bn254().pairing_check()</code>.
             </p>
           </div>
           <div>
             {step2Tx && voteProof && burnerPub && (
-              <div className="mono-box" style={{ marginBottom: 10, fontSize: 11.5 }}>
+              <div
+                className="mono-box"
+                style={{ marginBottom: 10, fontSize: 11.5 }}
+              >
                 <div style={{ color: "#34d399" }}>
-                  Proved in {voteProof.proveTimeMs} ms · Zero-Link Verified
+                  Proved in {voteProof.proveTimeMs} ms · Proposal #
+                  {votedProposalId?.toString()}
                 </div>
                 <div>
                   Burner:{" "}
@@ -456,7 +632,7 @@ export function JudgeSandbox({
             <button
               className="btn btn-primary btn-sm"
               style={{ width: "100%" }}
-              onClick={() => runStep2Vote()}
+              onClick={() => void runStep2Vote()}
               disabled={busyStep !== null || !sandboxIdentity}
             >
               {busyStep === "step2"
@@ -465,21 +641,151 @@ export function JudgeSandbox({
             </button>
           </div>
         </div>
+      </div>
 
-        {/* STEP 4 */}
-        <div className={`step-box ${step4Tx ? "done" : ""}`}>
-          <div>
+      {/* STEP 3 — LIVE ATTACK LAB (Placed BEFORE Step 4 so judges test attacks while proposal is Active) */}
+      <div style={{ marginTop: 18 }}>
+        <div className="step-num">
+          Step 3 · Adversarial On-Chain Security Lab (Run Before Finalizing Proposal)
+        </div>
+        <p className="card-desc" style={{ marginTop: 2 }}>
+          {voteProof
+            ? "Click any attack vector below to fire a real tampered invocation against QuorumZeroContract on Stellar Testnet and inspect the Soroban host rejection:"
+            : "Complete Step 2 above to unlock live adversarial replay, relayer ballot-flip, and BN254 scalar-aliasing attack tests."}
+        </p>
+
+        <div className="attack-grid">
+          <div className="attack-card">
+            <div>
+              <strong style={{ fontSize: 13.5 }}>
+                Attack A: Double-Vote Replay
+              </strong>
+              <p className="card-desc" style={{ fontSize: 12.2 }}>
+                Replays the valid Groth16 proof from a different wallet to test proposal-scoped nullifier double-spend defense (<code>#18</code>).
+              </p>
+            </div>
+            {attackResults["doubleVote"] && (
+              <div
+                className="mono-box"
+                style={{ color: "#fda4af", fontSize: 11.5 }}
+              >
+                {attackResults["doubleVote"]}
+              </div>
+            )}
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={!voteProof || busyStep !== null}
+              onClick={() => void runAttackSimulation("doubleVote")}
+            >
+              {busyStep === "doubleVote"
+                ? "Testing on Soroban RPC..."
+                : "3A. Simulate Double-Vote Replay"}
+            </button>
+          </div>
+
+          <div className="attack-card">
+            <div>
+              <strong style={{ fontSize: 13.5 }}>
+                Attack B: Malicious Relayer Ballot Flip
+              </strong>
+              <p className="card-desc" style={{ fontSize: 12.2 }}>
+                Uses an unspent valid <code>FOR (1)</code> proof &amp; unspent <code>nullifierHash</code>, changing <strong>only</strong> public input <code>voteChoice</code> to <code>AGAINST (0)</code> (<code>#21</code>).
+              </p>
+            </div>
+            {attackResults["ballotFlip"] && (
+              <div
+                className="mono-box"
+                style={{ color: "#fda4af", fontSize: 11.5 }}
+              >
+                {attackResults["ballotFlip"]}
+              </div>
+            )}
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={!voteProof || busyStep !== null}
+              onClick={() => void runAttackSimulation("ballotFlip")}
+            >
+              {busyStep === "ballotFlip"
+                ? "Proving Unspent Ballot & Flipping..."
+                : "3B. Simulate Relayer Ballot Flip"}
+            </button>
+          </div>
+
+          <div className="attack-card">
+            <div>
+              <strong style={{ fontSize: 13.5 }}>
+                Attack C: Scalar Aliasing (`nullifier + r`)
+              </strong>
+              <p className="card-desc" style={{ fontSize: 12.2 }}>
+                Submits <code>nullifierHash + BN254_FR_MODULUS</code> (distinct <code>U256</code> key, identical <code>mod r</code> scalar) to test canonical field enforcement (<code>#8</code>).
+              </p>
+            </div>
+            {attackResults["scalarAlias"] && (
+              <div
+                className="mono-box"
+                style={{ color: "#fda4af", fontSize: 11.5 }}
+              >
+                {attackResults["scalarAlias"]}
+              </div>
+            )}
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={!voteProof || busyStep !== null}
+              onClick={() => void runAttackSimulation("scalarAlias")}
+            >
+              {busyStep === "scalarAlias"
+                ? "Testing Canonical Guard..."
+                : "3C. Simulate Scalar Aliasing (≥ r)"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* STEP 4 — SEP-41 GRANT SETTLEMENT */}
+      <div className={`step-box ${step4Tx ? "done" : ""}`} style={{ marginTop: 18 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 14,
+          }}
+        >
+          <div style={{ flex: "1 1 420px" }}>
             <div className="step-num">Step 4 · SEP-41 Grant Settlement</div>
-            <h4>Finalize & Disburse Escrowed XLM</h4>
+            <h4>
+              Finalize Proposal{" "}
+              {settleTargetId ? `#${settleTargetId.toString()}` : ""} &amp;
+              Disburse Escrowed XLM
+            </h4>
             <p>
-              Invokes permissionless <code>finalize_proposal</code>. Once quorum is met, Soroban automatically transfers the escrowed XLM grant to the recipient.
+              Invokes permissionless <code>finalize_proposal</code>. Once quorum is met and <code>FOR &gt; AGAINST</code>, Soroban automatically transfers the escrowed XLM grant ({settleTargetProp ? formatXlm(settleTargetProp.amount) : "SEP-41"}) to the recipient.
             </p>
           </div>
-          <div>
-            {step4Tx && (
-              <div className="mono-box" style={{ marginBottom: 10, fontSize: 11.5 }}>
-                <div style={{ color: "#34d399" }}>
-                  Outcome: {settledStatus} (SEP-41 XLM Disbursed)
+
+          <div style={{ flex: "0 1 320px", minWidth: 260 }}>
+            {step4Tx && settledStatus && (
+              <div
+                className="mono-box"
+                style={{ marginBottom: 10, fontSize: 11.5 }}
+              >
+                <div
+                  style={{
+                    color:
+                      settledStatus === "Executed"
+                        ? "#34d399"
+                        : settledStatus === "Claimable"
+                          ? "#fbbf24"
+                          : "#fb7185",
+                  }}
+                >
+                  Outcome: {settledStatus}{" "}
+                  {settledStatus === "Executed"
+                    ? "(SEP-41 XLM Disbursed)"
+                    : settledStatus === "Claimable"
+                      ? "(Pull Payout Ready)"
+                      : "(Escrow Released)"}
                 </div>
                 <div>
                   Tx:{" "}
@@ -494,101 +800,20 @@ export function JudgeSandbox({
               </div>
             )}
             <button
-              className="btn btn-sm"
+              className="btn btn-primary btn-sm"
               style={{ width: "100%" }}
-              onClick={runStep4Finalize}
-              disabled={busyStep !== null || (!votedProposalId && !targetProposal)}
+              onClick={() => void runStep4Finalize()}
+              disabled={
+                busyStep !== null ||
+                !settleTargetProp ||
+                settleTargetProp.status !== "Active"
+              }
             >
               {busyStep === "step4"
                 ? "Settling Grant on Stellar Testnet..."
-                : "4. Settle Proposal & Execute Grant"}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* STEP 3 — LIVE ATTACK LAB */}
-      <div style={{ marginTop: 18 }}>
-        <div className="step-num">
-          Step 3 · Adversarial On-Chain Security Lab (Live Stellar Testnet RPC Verification)
-        </div>
-        <p className="card-desc" style={{ marginTop: 2 }}>
-          {voteProof
-            ? "Click any attack vector below to fire a real tampered invocation against QuorumZeroContract on Stellar Testnet and inspect the host rejection:"
-            : "Complete Step 2 above to unlock live adversarial replay, relayer tampering, and BN254 scalar-aliasing attack tests."}
-        </p>
-
-        <div className="attack-grid">
-          <div className="attack-card">
-            <div>
-              <strong style={{ fontSize: 13.5 }}>Attack A: Double-Vote Replay</strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Replays the valid Groth16 proof from a different wallet to test proposal-scoped nullifier double-spend defense.
-              </p>
-            </div>
-            {attackResults["doubleVote"] && (
-              <div className="mono-box" style={{ color: "#fda4af", fontSize: 11.5 }}>
-                {attackResults["doubleVote"]}
-              </div>
-            )}
-            <button
-              className="btn btn-danger btn-sm"
-              disabled={!voteProof || busyStep !== null}
-              onClick={() => runAttackSimulation("doubleVote")}
-            >
-              {busyStep === "doubleVote"
-                ? "Testing on Soroban RPC..."
-                : "Simulate Double-Vote Replay"}
-            </button>
-          </div>
-
-          <div className="attack-card">
-            <div>
-              <strong style={{ fontSize: 13.5 }}>
-                Attack B: Malicious Relayer Ballot Flip
-              </strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Keeps valid <code>(π_A, π_B, π_C)</code> curve points intact while flipping public input <code>voteChoice</code> from <code>FOR (1)</code> to <code>AGAINST (0)</code>.
-              </p>
-            </div>
-            {attackResults["ballotFlip"] && (
-              <div className="mono-box" style={{ color: "#fda4af", fontSize: 11.5 }}>
-                {attackResults["ballotFlip"]}
-              </div>
-            )}
-            <button
-              className="btn btn-danger btn-sm"
-              disabled={!voteProof || busyStep !== null}
-              onClick={() => runAttackSimulation("ballotFlip")}
-            >
-              {busyStep === "ballotFlip"
-                ? "Running BN254 Pairing..."
-                : "Simulate Relayer Ballot Flip"}
-            </button>
-          </div>
-
-          <div className="attack-card">
-            <div>
-              <strong style={{ fontSize: 13.5 }}>
-                Attack C: Scalar Aliasing (`nullifier + r`)
-              </strong>
-              <p className="card-desc" style={{ fontSize: 12.2 }}>
-                Submits <code>nullifierHash + BN254_FR_MODULUS</code> (distinct <code>U256</code> key, identical <code>mod r</code> scalar) to test canonical field enforcement.
-              </p>
-            </div>
-            {attackResults["scalarAlias"] && (
-              <div className="mono-box" style={{ color: "#fda4af", fontSize: 11.5 }}>
-                {attackResults["scalarAlias"]}
-              </div>
-            )}
-            <button
-              className="btn btn-danger btn-sm"
-              disabled={!voteProof || busyStep !== null}
-              onClick={() => runAttackSimulation("scalarAlias")}
-            >
-              {busyStep === "scalarAlias"
-                ? "Testing Canonical Guard..."
-                : "Simulate Scalar Aliasing (≥ r)"}
+                : settleTargetProp && settleTargetProp.status !== "Active"
+                  ? `✓ Proposal #${settleTargetProp.id.toString()} Settled (${settleTargetProp.status})`
+                  : "4. Settle Proposal & Execute Grant"}
             </button>
           </div>
         </div>

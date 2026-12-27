@@ -1,9 +1,14 @@
 use soroban_sdk::{contracttype, Address, Env, Vec, U256};
 
-use crate::types::{Proposal, VerificationKey};
+use crate::{
+    errors::QuorumZeroError,
+    types::{GovernancePolicy, Proposal, VerificationKey, LEAF_CHUNK_SIZE},
+};
 
-const TTL_THRESHOLD: u32 = 17_280; // ~1 day at 5s/ledger
-const TTL_EXTEND_TO: u32 = 518_400; // ~30 days at 5s/ledger (safe on Testnet & Mainnet)
+// 15-day threshold -> extend to 30 days on every touch (avoids 24-hour no-op TTL cliff
+// while remaining safely below Testnet & Mainnet max_entry_ttl limits).
+const TTL_THRESHOLD: u32 = 259_200; // ~15 days at 5s/ledger
+const TTL_EXTEND_TO: u32 = 518_400; // ~30 days at 5s/ledger
 
 #[contracttype]
 #[derive(Clone)]
@@ -14,8 +19,10 @@ pub enum DataKey {
     Token,
     DomainId,
     OpenRegistration,
+    GovernancePolicy,
     VerificationKey,
     ReservedTreasury,
+    ClaimableTreasury,
     ProposalCount,
     LeafCount,
     CurrentRoot,
@@ -28,7 +35,9 @@ pub enum DataKey {
     Whitelisted(Address),
     RegisteredMember(Address),
     CommitmentIndex(U256),
-    Leaf(u32),
+    /// Stores up to `LEAF_CHUNK_SIZE` (128) leaves per entry so 256-leaf pagination
+    /// touches at most 2-3 ledger entries (well below Soroban's 100-entry footprint limit).
+    LeafChunk(u32),
     Proposal(u64),
     Nullifier(u64, U256),
 }
@@ -90,6 +99,19 @@ pub fn set_open_registration(env: &Env, open: bool) {
         .set(&DataKey::OpenRegistration, &open);
 }
 
+pub fn get_governance_policy(env: &Env) -> GovernancePolicy {
+    env.storage()
+        .instance()
+        .get(&DataKey::GovernancePolicy)
+        .unwrap()
+}
+
+pub fn set_governance_policy(env: &Env, policy: &GovernancePolicy) {
+    env.storage()
+        .instance()
+        .set(&DataKey::GovernancePolicy, policy);
+}
+
 pub fn get_vk(env: &Env) -> VerificationKey {
     env.storage()
         .instance()
@@ -112,6 +134,19 @@ pub fn set_reserved_treasury(env: &Env, reserved: i128) {
     env.storage()
         .instance()
         .set(&DataKey::ReservedTreasury, &reserved);
+}
+
+pub fn get_claimable_treasury(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ClaimableTreasury)
+        .unwrap_or(0)
+}
+
+pub fn set_claimable_treasury(env: &Env, claimable: i128) {
+    env.storage()
+        .instance()
+        .set(&DataKey::ClaimableTreasury, &claimable);
 }
 
 pub fn get_proposal_count(env: &Env) -> u64 {
@@ -190,7 +225,12 @@ pub fn set_root_history_index(env: &Env, idx: u32) {
 
 pub fn is_whitelisted(env: &Env, member: &Address) -> bool {
     let key = DataKey::Whitelisted(member.clone());
-    env.storage().persistent().get(&key).unwrap_or(false)
+    if let Some(allowed) = env.storage().persistent().get::<_, bool>(&key) {
+        bump_persistent(env, &key);
+        allowed
+    } else {
+        false
+    }
 }
 
 pub fn set_whitelisted(env: &Env, member: &Address, allowed: bool) {
@@ -201,7 +241,11 @@ pub fn set_whitelisted(env: &Env, member: &Address, allowed: bool) {
 
 pub fn get_registered_member(env: &Env, member: &Address) -> Option<u32> {
     let key = DataKey::RegisteredMember(member.clone());
-    env.storage().persistent().get(&key)
+    let val = env.storage().persistent().get(&key);
+    if val.is_some() {
+        bump_persistent(env, &key);
+    }
+    val
 }
 
 pub fn set_registered_member(env: &Env, member: &Address, leaf_index: u32) {
@@ -212,7 +256,11 @@ pub fn set_registered_member(env: &Env, member: &Address, leaf_index: u32) {
 
 pub fn has_commitment(env: &Env, commitment: &U256) -> bool {
     let key = DataKey::CommitmentIndex(commitment.clone());
-    env.storage().persistent().has(&key)
+    let exists = env.storage().persistent().has(&key);
+    if exists {
+        bump_persistent(env, &key);
+    }
+    exists
 }
 
 pub fn set_commitment_index(env: &Env, commitment: &U256, leaf_index: u32) {
@@ -221,20 +269,66 @@ pub fn set_commitment_index(env: &Env, commitment: &U256, leaf_index: u32) {
     bump_persistent(env, &key);
 }
 
-pub fn get_leaf(env: &Env, index: u32) -> Option<U256> {
-    let key = DataKey::Leaf(index);
-    env.storage().persistent().get(&key)
+pub fn append_leaf_to_chunk(
+    env: &Env,
+    leaf_index: u32,
+    commitment: &U256,
+) -> Result<(), QuorumZeroError> {
+    let chunk_id = leaf_index / LEAF_CHUNK_SIZE;
+    let expected_offset = leaf_index % LEAF_CHUNK_SIZE;
+    let key = DataKey::LeafChunk(chunk_id);
+    let mut chunk: Vec<U256> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(env));
+    if chunk.len() != expected_offset {
+        return Err(QuorumZeroError::CorruptedMerkleState);
+    }
+    chunk.push_back(commitment.clone());
+    env.storage().persistent().set(&key, &chunk);
+    bump_persistent(env, &key);
+    Ok(())
 }
 
-pub fn set_leaf(env: &Env, index: u32, commitment: &U256) {
-    let key = DataKey::Leaf(index);
-    env.storage().persistent().set(&key, commitment);
-    bump_persistent(env, &key);
+pub fn get_leaves_range(env: &Env, start: u32, end: u32) -> Result<Vec<U256>, QuorumZeroError> {
+    let mut out = Vec::new(env);
+    if start >= end {
+        return Ok(out);
+    }
+    let first_chunk = start / LEAF_CHUNK_SIZE;
+    let last_chunk = (end - 1) / LEAF_CHUNK_SIZE;
+
+    for chunk_id in first_chunk..=last_chunk {
+        let key = DataKey::LeafChunk(chunk_id);
+        let chunk: Vec<U256> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(QuorumZeroError::CorruptedMerkleState)?;
+        bump_persistent(env, &key);
+
+        let chunk_base = chunk_id * LEAF_CHUNK_SIZE;
+        let local_start = start.saturating_sub(chunk_base);
+        let local_end = (end - chunk_base).min(LEAF_CHUNK_SIZE);
+
+        for offset in local_start..local_end {
+            let leaf = chunk
+                .get(offset)
+                .ok_or(QuorumZeroError::CorruptedMerkleState)?;
+            out.push_back(leaf);
+        }
+    }
+    Ok(out)
 }
 
 pub fn get_proposal(env: &Env, proposal_id: u64) -> Option<Proposal> {
     let key = DataKey::Proposal(proposal_id);
-    env.storage().persistent().get(&key)
+    let val = env.storage().persistent().get(&key);
+    if val.is_some() {
+        bump_persistent(env, &key);
+    }
+    val
 }
 
 pub fn set_proposal(env: &Env, proposal: &Proposal) {
@@ -245,7 +339,11 @@ pub fn set_proposal(env: &Env, proposal: &Proposal) {
 
 pub fn has_nullifier(env: &Env, proposal_id: u64, nullifier_hash: &U256) -> bool {
     let key = DataKey::Nullifier(proposal_id, nullifier_hash.clone());
-    env.storage().persistent().has(&key)
+    let exists = env.storage().persistent().has(&key);
+    if exists {
+        bump_persistent(env, &key);
+    }
+    exists
 }
 
 pub fn set_nullifier_used(env: &Env, proposal_id: u64, nullifier_hash: &U256) {

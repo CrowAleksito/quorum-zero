@@ -3,24 +3,31 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { SnarkJsVerificationKey } from "snarkjs";
 import {
+  BN254_FP_MODULUS,
   BN254_FR_MODULUS,
+  QUORUM_ZERO_ERROR_MAP,
+  type SnarkJsVerificationKey,
   VoteChoice,
   bigintToHex32,
   buildMerkleTree,
+  computeExternalNullifier,
+  encodeG1ForSoroban,
+  encodeG2ForSoroban,
   encodeProofToScVal,
   extractContractErrorCode,
   generateIdentity,
   generateVoteProof,
+  hexToBytes,
   identityFromSecrets,
   parseIdentityNote,
+  terminateProver,
   verifyVoteProofOffchain,
 } from "../src/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-// packages/sdk/dist/test/sdk.test.js -> ../../../../circuits/artifacts
+// packages/sdk/dist-test/test/sdk.test.js -> ../../../../circuits/artifacts
 const ARTIFACTS_DIR = path.resolve(
   __dirname,
   "..",
@@ -31,19 +38,15 @@ const ARTIFACTS_DIR = path.resolve(
   "artifacts"
 );
 
-describe("@quorum-zero/sdk cryptographic & serialization suite", () => {
+const SAMPLE_CONTRACT_ID =
+  "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+
+describe("@quorum-zero/sdk cryptographic, validation & serialization suite", () => {
   after(async () => {
-    const curve: unknown = Reflect.get(globalThis, "curve_bn128");
-    if (
-      typeof curve === "object" &&
-      curve !== null &&
-      "terminate" in curve &&
-      typeof curve.terminate === "function"
-    ) {
-      await curve.terminate();
-    }
+    await terminateProver();
   });
-  it("generates, serializes, and parses portable qz-note-v1 credentials", async () => {
+
+  it("generates, serializes, and strictly parses portable qz-note-v1 credentials", async () => {
     const id = await generateIdentity();
     assert.ok(id.secret > 0n && id.secret < BN254_FR_MODULUS);
     assert.ok(id.nullifier > 0n && id.nullifier < BN254_FR_MODULUS);
@@ -56,29 +59,79 @@ describe("@quorum-zero/sdk cryptographic & serialization suite", () => {
     assert.equal(restored.commitmentHex, id.commitmentHex);
   });
 
-  it("matches Circom/Soroban Poseidon Merkle fixture bit-for-bit", async () => {
+  it("rejects malformed hex strings, partial-byte typos, and non-canonical notes", async () => {
+    assert.throws(() => hexToBytes("1g"), /non-hexadecimal/i);
+    assert.throws(() => hexToBytes("-1"), /non-hexadecimal/i);
+    assert.throws(() => hexToBytes("0x123"), /odd-length/i);
+    assert.deepEqual(hexToBytes("0X0aFF"), new Uint8Array([0x0a, 0xff]));
+
+    const valid = await identityFromSecrets(123n, 456n);
+    const corruptedNote = valid.note.slice(0, -1) + "g";
+    await assert.rejects(() => parseIdentityNote(corruptedNote), /64-character hexadecimal/i);
+
+    const zeroSecretNote = `qz-note-v1:${"0".repeat(64)}:${"1".padStart(64, "0")}`;
+    await assert.rejects(() => parseIdentityNote(zeroSecretNote), /strictly positive/i);
+  });
+
+  it("matches Circom/Soroban Poseidon Merkle & domain-bound externalNullifier fixture bit-for-bit", async () => {
     const fixtureRaw = readFileSync(
       path.join(ARTIFACTS_DIR, "sample_proof_fixture.json"),
       "utf8"
     );
     const fixture = JSON.parse(fixtureRaw) as {
+      sampleContractId: string;
+      domainId: string;
+      proposalId: string;
       zeroHashesHex: string[];
       leavesHex: string[];
       merkleRootHex: string;
+      externalNullifierHex: string;
     };
 
     const emptyTree = await buildMerkleTree([]);
-    assert.equal(
-      bigintToHex32(emptyTree.root),
-      fixture.zeroHashesHex[12]
-    );
+    assert.equal(bigintToHex32(emptyTree.root), fixture.zeroHashesHex[12]);
 
     const leaves = fixture.leavesHex.map((h) => BigInt("0x" + h));
     const tree = await buildMerkleTree(leaves);
     assert.equal(bigintToHex32(tree.root), fixture.merkleRootHex);
+
+    const derivedExtNullifier = await computeExternalNullifier(
+      BigInt(fixture.domainId),
+      BigInt(fixture.proposalId),
+      {
+        contractId: fixture.sampleContractId,
+        networkIdBytes: new Uint8Array(32), // Rust Env::default() zero network_id
+      }
+    );
+    assert.equal(
+      bigintToHex32(derivedExtNullifier),
+      fixture.externalNullifierHex
+    );
+
+    // Changing contractId with identical domainId & proposalId MUST produce a distinct externalNullifier
+    const otherContractExt = await computeExternalNullifier(
+      BigInt(fixture.domainId),
+      BigInt(fixture.proposalId),
+      {
+        contractId: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        networkIdBytes: new Uint8Array(32),
+      }
+    );
+    assert.notEqual(derivedExtNullifier, otherContractExt);
   });
 
-  it("generates a valid BN254 Groth16 vote proof & encodes EIP-197 Soroban ScVal", async () => {
+  it("enforces Merkle tree depth bounds, non-zero commitments, and duplicate-leaf rejection", async () => {
+    await assert.rejects(() => buildMerkleTree([], 0), /Invalid Merkle tree depth/i);
+    await assert.rejects(() => buildMerkleTree([], 31), /Invalid Merkle tree depth/i);
+    await assert.rejects(() => buildMerkleTree([0n]), /Zero commitment/i);
+    await assert.rejects(() => buildMerkleTree([42n, 42n]), /Duplicate leaf/i);
+
+    const tree = await buildMerkleTree([101n, 202n]);
+    assert.throws(() => tree.generateWitness(1.5), /out of range/i);
+    assert.throws(() => tree.generateWitness(-1), /out of range/i);
+  });
+
+  it("generates a valid BN254 Groth16 vote proof, detects publicSignals tampering, & encodes ScVal without Node Buffer", async () => {
     const wasmPath = path.join(ARTIFACTS_DIR, "quorum_vote.wasm");
     const zkeyPath = path.join(ARTIFACTS_DIR, "quorum_vote_final.zkey");
     const vk = JSON.parse(
@@ -92,6 +145,7 @@ describe("@quorum-zero/sdk cryptographic & serialization suite", () => {
     const generated = await generateVoteProof({
       identity: m1,
       leaves,
+      contractId: SAMPLE_CONTRACT_ID,
       domainId: 20261229n,
       proposalId: 42n,
       voteChoice: VoteChoice.For,
@@ -104,19 +158,50 @@ describe("@quorum-zero/sdk cryptographic & serialization suite", () => {
     assert.equal(generated.proof.b.length, 128);
     assert.equal(generated.proof.c.length, 64);
 
-    const ok = await verifyVoteProofOffchain(vk, generated);
-    assert.equal(ok, true);
+    assert.equal(await verifyVoteProofOffchain(vk, generated), true);
 
-    const scVal = encodeProofToScVal(generated.proof);
-    assert.equal(scVal.switch().name, "scvMap");
-    assert.equal(scVal.map()?.length, 3);
+    // Tampering voteChoice on GeneratedVoteProof without updating proof MUST fail verifyVoteProofOffchain
+    assert.equal(
+      await verifyVoteProofOffchain(vk, {
+        ...generated,
+        voteChoice: VoteChoice.Against,
+      }),
+      false
+    );
+
+    const savedBuffer: unknown = Reflect.get(globalThis, "Buffer");
+    try {
+      Reflect.set(globalThis, "Buffer", undefined);
+      const scVal = encodeProofToScVal(generated.proof);
+      assert.equal(scVal.switch().name, "scvMap");
+      assert.equal(scVal.map()?.length, 3);
+    } finally {
+      Reflect.set(globalThis, "Buffer", savedBuffer);
+    }
   });
 
-  it("parses Soroban contract error codes from RPC diagnostics", () => {
-    assert.equal(
-      extractContractErrorCode("HostError: Error(Contract, #18)"),
-      18
+  it("validates projective Z, infinity points, Fp range, and error code map completeness", () => {
+    assert.throws(() => encodeG1ForSoroban(["", "1", "1"]), /Malformed BN254 Fp/i);
+    assert.throws(() => encodeG1ForSoroban(["0", "0", "1"]), /infinity/i);
+    assert.throws(() => encodeG1ForSoroban(["1", "2", "0"]), /infinity/i);
+    assert.throws(() => encodeG1ForSoroban(["1", "2", "2"]), /Unnormalized projective G1/i);
+    assert.throws(
+      () => encodeG1ForSoroban([BN254_FP_MODULUS.toString(), "2", "1"]),
+      /out of range/i
     );
+    assert.throws(
+      () =>
+        encodeG2ForSoroban([
+          ["1", "2"],
+          ["3", "4"],
+          ["2", "0"],
+        ]),
+      /Unnormalized projective G2/i
+    );
+
+    assert.equal(extractContractErrorCode("HostError: Error(Contract, #25)"), 25);
+    assert.equal(QUORUM_ZERO_ERROR_MAP[25], "ProposalGrantExceedsCap");
+    assert.equal(QUORUM_ZERO_ERROR_MAP[26], "CorruptedMerkleState");
     assert.equal(extractContractErrorCode("unrelated network error"), null);
   });
 });

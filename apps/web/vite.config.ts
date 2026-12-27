@@ -23,7 +23,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           stellar: ["@stellar/stellar-sdk", "@stellar/freighter-api"],
-          zk: ["circomlibjs", "snarkjs"],
+          circomlib: ["circomlibjs"],
+          snarkjs: ["snarkjs"],
         },
       },
     },

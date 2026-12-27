@@ -63,30 +63,54 @@ export function App() {
 
   const [latestProof, setLatestProof] = useState<ProofReceiptMeta | null>(null);
 
-  const handleIdentityUpdate = useCallback((next: QuorumIdentity) => {
+  const handleIdentityUpdate = useCallback((next: QuorumIdentity | null) => {
     setIdentity(next);
     try {
-      localStorage.setItem(NOTE_STORAGE_KEY, next.note);
+      if (next) {
+        localStorage.setItem(NOTE_STORAGE_KEY, next.note);
+      } else {
+        localStorage.removeItem(NOTE_STORAGE_KEY);
+      }
     } catch {
       // Ignore private browsing storage quota warnings
     }
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
         const saved = localStorage.getItem(NOTE_STORAGE_KEY);
         if (saved) {
           const restored = await parseIdentityNote(saved);
-          setIdentity(restored);
+          if (!cancelled) {
+            setIdentity(restored);
+          }
           return;
         }
       } catch {
         // Fall through to fresh generation
       }
       const fresh = await generateIdentity();
+      if (cancelled) return;
+      // Re-check localStorage in case StrictMode first mount already persisted one
+      try {
+        const raceSaved = localStorage.getItem(NOTE_STORAGE_KEY);
+        if (raceSaved) {
+          const restored = await parseIdentityNote(raceSaved);
+          if (!cancelled) {
+            setIdentity(restored);
+          }
+          return;
+        }
+      } catch {
+        // Use freshly generated note
+      }
       handleIdentityUpdate(fresh);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [handleIdentityUpdate]);
 
   const refreshChainState = useCallback(async () => {
@@ -119,7 +143,7 @@ export function App() {
     setWalletBusy(true);
     setChainError(null);
     try {
-      const conn = await connectFreighterWallet();
+      const conn = await connectFreighterWallet(deployment.networkPassphrase);
       setWalletAddress(conn.address);
       setWalletSigner(() => conn.signer);
       setWalletMode("freighter");
@@ -128,6 +152,12 @@ export function App() {
     } finally {
       setWalletBusy(false);
     }
+  }
+
+  function handleDisconnectWallet() {
+    setWalletAddress(null);
+    setWalletSigner(null);
+    setWalletMode(null);
   }
 
   const ensureDemoOrActiveWallet = useCallback(async (): Promise<{
@@ -150,6 +180,15 @@ export function App() {
     }
   }, [walletAddress, walletSigner]);
 
+  async function handleCreateInstantWalletClick() {
+    setChainError(null);
+    try {
+      await ensureDemoOrActiveWallet();
+    } catch (err) {
+      setChainError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -164,7 +203,7 @@ export function App() {
               </span>
             </h1>
             <p className="brand-subtitle">
-              Anonymous BN254 Groth16 Governance, On-Chain Poseidon Merkle Census & Escrowed SEP-41 Grants
+              Anonymous BN254 Groth16 Governance, On-Chain Poseidon Merkle Census &amp; Escrowed SEP-41 Grants
             </p>
           </div>
         </div>
@@ -179,18 +218,31 @@ export function App() {
           </button>
 
           {walletAddress ? (
-            <span className="protocol-pill" style={{ padding: "7px 13px" }}>
-              {walletMode === "freighter" ? "Varial / Freighter" : "Instant Testnet"}:{" "}
-              {shortenAddress(walletAddress)}
-            </span>
+            <>
+              <span className="protocol-pill" style={{ padding: "7px 13px" }}>
+                {walletMode === "freighter"
+                  ? "Varial / Freighter"
+                  : "Instant Testnet"}
+                : {shortenAddress(walletAddress)}
+              </span>
+              <button
+                className="btn btn-sm"
+                onClick={handleDisconnectWallet}
+                disabled={walletBusy}
+              >
+                Disconnect
+              </button>
+            </>
           ) : (
             <>
               <button
                 className="btn btn-sm"
-                onClick={() => void ensureDemoOrActiveWallet()}
+                onClick={() => void handleCreateInstantWalletClick()}
                 disabled={walletBusy}
               >
-                {walletBusy ? "Funding via Friendbot..." : "⚡ 1-Click Testnet Wallet"}
+                {walletBusy
+                  ? "Funding via Friendbot..."
+                  : "⚡ 1-Click Testnet Wallet"}
               </button>
               <button
                 className="btn btn-primary btn-sm"
@@ -220,9 +272,7 @@ export function App() {
               "Unconfigured"
             )}
           </div>
-          <div className="metric-sub">
-            Native BN254 Pairing + Poseidon(2)
-          </div>
+          <div className="metric-sub">Native BN254 Pairing + Poseidon(2)</div>
         </div>
 
         <div className="metric-card">
@@ -241,7 +291,8 @@ export function App() {
             {treasury ? formatXlm(treasury.availableAmount) : "—"}
           </div>
           <div className="metric-sub">
-            Escrow Locked: {treasury ? formatXlm(treasury.reservedAmount) : "—"}
+            Escrow Locked:{" "}
+            {treasury ? formatXlm(treasury.reservedAmount) : "—"}
           </div>
         </div>
 
@@ -269,19 +320,19 @@ export function App() {
           className={`tab-btn ${activeTab === "sandbox" ? "active" : ""}`}
           onClick={() => setActiveTab("sandbox")}
         >
-          1. Judge 1-Click Live ZK Sandbox & Attack Lab
+          1. Judge 1-Click Live ZK Sandbox &amp; Attack Lab
         </button>
         <button
           className={`tab-btn ${activeTab === "governance" ? "active" : ""}`}
           onClick={() => setActiveTab("governance")}
         >
-          2. DAO Proposals & Local Identity Vault
+          2. DAO Proposals &amp; Local Identity Vault
         </button>
         <button
           className={`tab-btn ${activeTab === "audit" ? "active" : ""}`}
           onClick={() => setActiveTab("audit")}
         >
-          3. Verified Testnet Contract & Tx Ledger
+          3. Verified Testnet Contract &amp; Tx Ledger
         </button>
       </nav>
 
@@ -313,6 +364,7 @@ export function App() {
           <ProposalBoard
             client={client}
             domainId={config?.domainId ?? BigInt(deployment.domainId)}
+            openRegistration={config?.openRegistration ?? true}
             proposals={proposals}
             leaves={leaves}
             identity={identity}

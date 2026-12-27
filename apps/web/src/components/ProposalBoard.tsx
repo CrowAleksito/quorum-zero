@@ -1,19 +1,24 @@
 import { useState } from "react";
 import {
+  type ProposalStatusLabel,
   type ProposalView,
   type QuorumIdentity,
   type QuorumZeroClient,
   type TxSigner,
   VoteChoice,
   type VoteChoiceValue,
+  computeNullifierHash,
   createEphemeralBurnerAccount,
   createKeypairSigner,
   generateVoteProof,
 } from "@quorum-zero/sdk";
 import type { ProofReceiptMeta } from "./ProofInspector";
 import {
+  STROOPS_PER_XLM,
   bigintToShortHex,
+  formatDeadlineStatus,
   formatXlm,
+  isValidStellarRecipient,
   shortenAddress,
   shortenHex,
   stellarExpertAccountUrl,
@@ -24,6 +29,7 @@ import {
 interface ProposalBoardProps {
   client: QuorumZeroClient;
   domainId: bigint;
+  openRegistration: boolean;
   proposals: readonly ProposalView[];
   leaves: readonly bigint[];
   identity: QuorumIdentity | null;
@@ -36,10 +42,27 @@ interface ProposalBoardProps {
 
 const ZK_WASM_URL = `${import.meta.env.BASE_URL}zk/quorum_vote.wasm`;
 const ZK_ZKEY_URL = `${import.meta.env.BASE_URL}zk/quorum_vote_final.zkey`;
+const SANDBOX_MAX_GRANT_STROOPS = 1_000n * STROOPS_PER_XLM;
+
+function statusBadgeClass(status: ProposalStatusLabel): string {
+  switch (status) {
+    case "Executed":
+      return "badge-executed";
+    case "Defeated":
+      return "badge-defeated";
+    case "Cancelled":
+      return "badge-cancelled";
+    case "Claimable":
+      return "badge-claimable";
+    case "Active":
+      return "badge-active";
+  }
+}
 
 export function ProposalBoard({
   client,
   domainId,
+  openRegistration,
   proposals,
   leaves,
   identity,
@@ -69,25 +92,80 @@ export function ProposalBoard({
 
   async function handleCreateProposal(e: React.FormEvent) {
     e.preventDefault();
-    setBusyAction("create");
     setFeedback(null);
+
+    // Validate all form inputs BEFORE requesting or funding a wallet
+    const cleanTitle = title.trim();
+    const cleanDesc =
+      description.trim() || "Escrowed SEP-41 DAO grant proposal";
+    const trimmedRecipient = recipient.trim();
+    const encoder = new TextEncoder();
+
+    if (cleanTitle.length === 0 || encoder.encode(cleanTitle).length > 200) {
+      setFeedback({
+        type: "error",
+        text: "Proposal title must be between 1 and 200 UTF-8 bytes.",
+      });
+      return;
+    }
+    if (encoder.encode(cleanDesc).length > 2048) {
+      setFeedback({
+        type: "error",
+        text: "Proposal description must not exceed 2,048 UTF-8 bytes.",
+      });
+      return;
+    }
+    if (trimmedRecipient && !isValidStellarRecipient(trimmedRecipient)) {
+      setFeedback({
+        type: "error",
+        text: "Recipient must be a valid Stellar public key (G...) or Soroban contract address (C...).",
+      });
+      return;
+    }
+
+    let stroops: bigint;
+    try {
+      stroops = xlmToStroops(amountXlm);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (openRegistration && stroops > SANDBOX_MAX_GRANT_STROOPS) {
+      setFeedback({
+        type: "error",
+        text: "OpenSandbox mode caps single grant proposals at 1,000 XLM per proposal.",
+      });
+      return;
+    }
+
+    const parsedQuorum = Number(quorum);
+    if (!Number.isInteger(parsedQuorum) || parsedQuorum < 1 || parsedQuorum > 4096) {
+      setFeedback({
+        type: "error",
+        text: "Quorum must be a whole number between 1 and 4,096.",
+      });
+      return;
+    }
+
+    setBusyAction("create");
     try {
       const active =
         walletAddress && walletSigner
           ? { address: walletAddress, signer: walletSigner }
           : await onEnsureWallet();
-      const targetRecipient = recipient.trim() || active.address;
-      const stroops = xlmToStroops(amountXlm);
-      const q = Math.max(1, Number.parseInt(quorum, 10) || 1);
+      const targetRecipient = trimmedRecipient || active.address;
 
       const res = await client.createProposal(active.signer, {
         proposer: active.address,
-        title: title.trim(),
-        description: description.trim() || "Escrowed SEP-41 DAO grant proposal",
+        title: cleanTitle,
+        description: cleanDesc,
         recipient: targetRecipient,
         amountStroops: stroops,
         durationSecs: 14n * 24n * 3600n,
-        quorum: q,
+        quorum: parsedQuorum,
         allowEarlyFinalize: true,
       });
 
@@ -96,7 +174,7 @@ export function ProposalBoard({
       setShowCreate(false);
       setFeedback({
         type: "success",
-        text: `Proposal #${res.returnValue.toString()} created & ${amountXlm} XLM locked in escrow!`,
+        text: `Proposal #${res.returnValue.toString()} created & ${amountXlm.trim()} XLM locked in escrow!`,
         txHash: res.txHash,
       });
       await onRefresh();
@@ -111,14 +189,27 @@ export function ProposalBoard({
   }
 
   async function handleTopUpTreasury() {
-    setBusyAction("fund");
     setFeedback(null);
+    let stroops: bigint;
+    try {
+      stroops = xlmToStroops(fundXlm);
+      if (stroops <= 0n) {
+        throw new Error("Treasury top-up amount must be greater than 0 XLM.");
+      }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    setBusyAction("fund");
     try {
       const active =
         walletAddress && walletSigner
           ? { address: walletAddress, signer: walletSigner }
           : await onEnsureWallet();
-      const stroops = xlmToStroops(fundXlm);
       const res = await client.fundTreasury(
         active.signer,
         active.address,
@@ -126,7 +217,7 @@ export function ProposalBoard({
       );
       setFeedback({
         type: "success",
-        text: `Funded DAO treasury with +${fundXlm} XLM!`,
+        text: `Funded DAO treasury with +${fundXlm.trim()} XLM!`,
         txHash: res.txHash,
       });
       await onRefresh();
@@ -141,7 +232,7 @@ export function ProposalBoard({
   }
 
   async function handleAnonymousVote(
-    proposalId: bigint,
+    proposal: ProposalView,
     choice: VoteChoiceValue
   ) {
     if (!identity || !isIdentityEnrolled) {
@@ -151,22 +242,42 @@ export function ProposalBoard({
       });
       return;
     }
-    const actionKey = `vote-${proposalId.toString()}-${choice}`;
+    const actionKey = `vote-${proposal.id.toString()}-${choice}`;
     setBusyAction(actionKey);
     setFeedback(null);
     try {
+      // Pre-check nullifier on-chain BEFORE generating WASM Groth16 proof or calling Friendbot
+      const expectedNullifier = await computeNullifierHash(
+        identity.nullifier,
+        proposal.externalNullifier
+      );
+      const alreadyVoted = await client.hasNullifier(
+        proposal.id,
+        expectedNullifier
+      );
+      if (alreadyVoted) {
+        setFeedback({
+          type: "error",
+          text: `Your local ZK Identity has already cast a ballot on Proposal #${proposal.id.toString()} (NullifierAlreadyUsed #18).`,
+        });
+        return;
+      }
+
       const currentLeaves = await client.getAllLeaves();
       const generated = await generateVoteProof({
         identity,
         leaves: currentLeaves,
+        contractId: client.contractId,
+        networkPassphrase: client.networkPassphrase,
         domainId,
-        proposalId,
+        proposalId: proposal.id,
+        externalNullifier: proposal.externalNullifier,
         voteChoice: choice,
         wasmSource: ZK_WASM_URL,
         zkeySource: ZK_ZKEY_URL,
       });
       const receipt = await client.castVoteViaEphemeralBurner({
-        proposalId,
+        proposalId: proposal.id,
         nullifierHash: generated.nullifierHash,
         voteChoice: choice,
         merkleRoot: generated.merkleRoot,
@@ -178,7 +289,7 @@ export function ProposalBoard({
         txHash: receipt.txHash,
         burnerAddress: receipt.burnerAddress,
         memberAddress: walletAddress ?? undefined,
-        proposalId,
+        proposalId: proposal.id,
       });
 
       setFeedback({
@@ -207,7 +318,10 @@ export function ProposalBoard({
           ? { address: walletAddress, signer: walletSigner }
           : await (async () => {
               const kp = await createEphemeralBurnerAccount();
-              return { address: kp.publicKey(), signer: createKeypairSigner(kp) };
+              return {
+                address: kp.publicKey(),
+                signer: createKeypairSigner(kp),
+              };
             })();
 
       const res = await client.finalizeProposal(
@@ -231,17 +345,84 @@ export function ProposalBoard({
     }
   }
 
+  async function handleCancelProposal(proposalId: bigint) {
+    if (!walletAddress || !walletSigner) return;
+    const actionKey = `cancel-${proposalId.toString()}`;
+    setBusyAction(actionKey);
+    setFeedback(null);
+    try {
+      const res = await client.cancelProposal(
+        walletSigner,
+        walletAddress,
+        proposalId
+      );
+      setFeedback({
+        type: "success",
+        text: `Proposal #${proposalId.toString()} ${res.returnValue.toLowerCase()} & escrowed XLM returned to available treasury.`,
+        txHash: res.txHash,
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleClaimGrant(proposalId: bigint) {
+    const actionKey = `claim-${proposalId.toString()}`;
+    setBusyAction(actionKey);
+    setFeedback(null);
+    try {
+      const active =
+        walletAddress && walletSigner
+          ? { address: walletAddress, signer: walletSigner }
+          : await onEnsureWallet();
+      const res = await client.claimGrant(
+        active.signer,
+        active.address,
+        proposalId
+      );
+      setFeedback({
+        type: "success",
+        text: `Claimable grant for Proposal #${proposalId.toString()} disbursed (${res.returnValue})!`,
+        txHash: res.txHash,
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   return (
     <div>
       <div className="card">
-        <div className="card-header" style={{ marginBottom: showCreate ? 16 : 0 }}>
+        <div
+          className="card-header"
+          style={{ marginBottom: showCreate ? 16 : 0 }}
+        >
           <div>
             <h3 className="card-title">SEP-41 Escrowed Grant Proposals</h3>
             <p className="card-desc">
               Proposals reserve 1:1 SEP-41 funds on creation and disburse automatically upon anonymous ZK quorum approval.
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              flexWrap: "wrap",
+              alignItems: "center",
+            }}
+          >
             <input
               className="input mono"
               style={{ width: 95 }}
@@ -251,7 +432,7 @@ export function ProposalBoard({
             />
             <button
               className="btn btn-sm"
-              onClick={handleTopUpTreasury}
+              onClick={() => void handleTopUpTreasury()}
               disabled={busyAction !== null}
             >
               {busyAction === "fund" ? "Funding..." : "+ Top Up Treasury (XLM)"}
@@ -266,13 +447,16 @@ export function ProposalBoard({
         </div>
 
         {showCreate && (
-          <form className="form-grid" onSubmit={handleCreateProposal}>
+          <form className="form-grid" onSubmit={(e) => void handleCreateProposal(e)}>
             <div className="grid-2">
               <div>
-                <label className="field-label">Proposal Title</label>
+                <label className="field-label">
+                  Proposal Title (max 200 bytes)
+                </label>
                 <input
                   className="input"
                   required
+                  maxLength={200}
                   placeholder="e.g. Soroban ZK Light-Client Research Grant"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -284,7 +468,7 @@ export function ProposalBoard({
                 </label>
                 <input
                   className="input mono"
-                  placeholder="G..."
+                  placeholder="G... or C..."
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
                 />
@@ -293,7 +477,9 @@ export function ProposalBoard({
 
             <div className="grid-2">
               <div>
-                <label className="field-label">Grant Escrow Amount (XLM)</label>
+                <label className="field-label">
+                  Grant Escrow Amount (XLM{openRegistration ? ", max 1,000" : ""})
+                </label>
                 <input
                   className="input mono"
                   required
@@ -302,11 +488,15 @@ export function ProposalBoard({
                 />
               </div>
               <div>
-                <label className="field-label">Required Anonymous Quorum (Votes)</label>
+                <label className="field-label">
+                  Required Anonymous Quorum (Votes)
+                </label>
                 <input
                   className="input mono"
                   type="number"
                   min={1}
+                  max={4096}
+                  step={1}
                   required
                   value={quorum}
                   onChange={(e) => setQuorum(e.target.value)}
@@ -315,10 +505,11 @@ export function ProposalBoard({
             </div>
 
             <div>
-              <label className="field-label">Grant Scope & Milestones</label>
+              <label className="field-label">Grant Scope &amp; Milestones</label>
               <textarea
                 className="textarea"
                 rows={2}
+                maxLength={2048}
                 placeholder="Describe deliverables and milestone criteria..."
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -368,26 +559,35 @@ export function ProposalBoard({
       {proposals.map((p) => {
         const totalVotes = p.forVotes + p.againstVotes + p.abstainVotes;
         const denom = Math.max(totalVotes, p.quorum, 1);
+        const deadlineInfo = formatDeadlineStatus(p.deadline);
+        const irreversibleMajority =
+          openRegistration || p.forVotes > Math.floor(p.snapshotMemberCount / 2);
         const canEarlySettle =
           p.status === "Active" &&
           p.allowEarlyFinalize &&
           p.forVotes >= p.quorum &&
-          p.forVotes > p.againstVotes;
+          p.forVotes > p.againstVotes &&
+          irreversibleMajority;
+        const canSettleExpired = p.status === "Active" && deadlineInfo.expired;
+        const canProposerCancel =
+          p.status === "Active" &&
+          totalVotes === 0 &&
+          walletAddress !== null &&
+          walletAddress === p.proposer;
 
         return (
           <div className="card" key={p.id.toString()}>
             <div className="card-header">
               <div>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                  <span
-                    className={`badge ${
-                      p.status === "Executed"
-                        ? "badge-executed"
-                        : p.status === "Defeated"
-                          ? "badge-defeated"
-                          : "badge-active"
-                    }`}
-                  >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span className={`badge ${statusBadgeClass(p.status)}`}>
                     {p.status.toUpperCase()}
                   </span>
                   <h4 style={{ margin: 0, fontSize: 16.5 }}>
@@ -430,16 +630,22 @@ export function ProposalBoard({
                 <div className="bar-track">
                   <div
                     className="bar-fill-for"
-                    style={{ width: `${Math.min(100, (p.forVotes / denom) * 100)}%` }}
+                    style={{
+                      width: `${Math.min(100, (p.forVotes / denom) * 100)}%`,
+                    }}
                   />
                 </div>
-                <span style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}>
+                <span
+                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                >
                   {p.forVotes}
                 </span>
               </div>
 
               <div className="vote-bar-row">
-                <span style={{ color: "#fb7185", fontWeight: 600 }}>Against</span>
+                <span style={{ color: "#fb7185", fontWeight: 600 }}>
+                  Against
+                </span>
                 <div className="bar-track">
                   <div
                     className="bar-fill-against"
@@ -448,13 +654,17 @@ export function ProposalBoard({
                     }}
                   />
                 </div>
-                <span style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}>
+                <span
+                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                >
                   {p.againstVotes}
                 </span>
               </div>
 
               <div className="vote-bar-row">
-                <span style={{ color: "#94a3b8", fontWeight: 600 }}>Abstain</span>
+                <span style={{ color: "#94a3b8", fontWeight: 600 }}>
+                  Abstain
+                </span>
                 <div className="bar-track">
                   <div
                     className="bar-fill-abstain"
@@ -463,7 +673,9 @@ export function ProposalBoard({
                     }}
                   />
                 </div>
-                <span style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}>
+                <span
+                  style={{ fontFamily: "var(--font-mono)", textAlign: "right" }}
+                >
                   {p.abstainVotes}
                 </span>
               </div>
@@ -487,51 +699,85 @@ export function ProposalBoard({
                   fontFamily: "var(--font-mono)",
                 }}
               >
-                Quorum: {totalVotes}/{p.quorum} · externalNullifier:{" "}
-                {bigintToShortHex(p.externalNullifier)}
+                Quorum: {totalVotes}/{p.quorum} ·{" "}
+                {p.status === "Active" ? `${deadlineInfo.label} · ` : ""}
+                externalNullifier: {bigintToShortHex(p.externalNullifier)}
               </div>
 
               {p.status === "Active" && (
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button
-                    className="btn btn-primary btn-sm"
-                    disabled={busyAction !== null}
-                    onClick={() => handleAnonymousVote(p.id, VoteChoice.For)}
-                  >
-                    {busyAction === `vote-${p.id.toString()}-1`
-                      ? "Proving ZK..."
-                      : "Vote FOR (ZK)"}
-                  </button>
-                  <button
-                    className="btn btn-sm"
-                    disabled={busyAction !== null}
-                    onClick={() => handleAnonymousVote(p.id, VoteChoice.Against)}
-                  >
-                    {busyAction === `vote-${p.id.toString()}-0`
-                      ? "Proving ZK..."
-                      : "Vote AGAINST (ZK)"}
-                  </button>
-                  <button
-                    className="btn btn-sm"
-                    disabled={busyAction !== null}
-                    onClick={() => handleAnonymousVote(p.id, VoteChoice.Abstain)}
-                  >
-                    {busyAction === `vote-${p.id.toString()}-2`
-                      ? "Proving ZK..."
-                      : "Abstain (ZK)"}
-                  </button>
-                  {canEarlySettle && (
+                  {!deadlineInfo.expired && (
+                    <>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleAnonymousVote(p, VoteChoice.For)}
+                      >
+                        {busyAction === `vote-${p.id.toString()}-1`
+                          ? "Proving ZK..."
+                          : "Vote FOR (ZK)"}
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void handleAnonymousVote(p, VoteChoice.Against)
+                        }
+                      >
+                        {busyAction === `vote-${p.id.toString()}-0`
+                          ? "Proving ZK..."
+                          : "Vote AGAINST (ZK)"}
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void handleAnonymousVote(p, VoteChoice.Abstain)
+                        }
+                      >
+                        {busyAction === `vote-${p.id.toString()}-2`
+                          ? "Proving ZK..."
+                          : "Abstain (ZK)"}
+                      </button>
+                    </>
+                  )}
+                  {(canEarlySettle || canSettleExpired) && (
                     <button
                       className="btn btn-primary btn-sm"
                       disabled={busyAction !== null}
-                      onClick={() => handleFinalize(p.id)}
+                      onClick={() => void handleFinalize(p.id)}
                     >
                       {busyAction === `fin-${p.id.toString()}`
-                        ? "Disbursing..."
-                        : "Finalize & Disburse XLM"}
+                        ? "Settling..."
+                        : canEarlySettle
+                          ? "Finalize & Disburse XLM"
+                          : "Settle Expired Proposal"}
+                    </button>
+                  )}
+                  {canProposerCancel && (
+                    <button
+                      className="btn btn-danger btn-sm"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleCancelProposal(p.id)}
+                    >
+                      {busyAction === `cancel-${p.id.toString()}`
+                        ? "Cancelling..."
+                        : "Cancel Proposal"}
                     </button>
                   )}
                 </div>
+              )}
+
+              {p.status === "Claimable" && (
+                <button
+                  className="btn btn-primary btn-sm"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleClaimGrant(p.id)}
+                >
+                  {busyAction === `claim-${p.id.toString()}`
+                    ? "Claiming..."
+                    : "Claim Approved SEP-41 Grant"}
+                </button>
               )}
             </div>
           </div>

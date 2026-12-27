@@ -26,4 +26,8 @@ pub enum QuorumZeroError {
     InvalidProofPoint = 20,
     InvalidZkProof = 21,
     InvalidAmount = 22,
+    ProposalNotCancellable = 23,
+    GrantNotClaimable = 24,
+    ProposalGrantExceedsCap = 25,
+    CorruptedMerkleState = 26,
 }

@@ -2,8 +2,17 @@ use soroban_sdk::{contracttype, Address, BytesN, String, Vec, U256};
 
 pub const TREE_DEPTH: u32 = 12;
 pub const MAX_LEAVES: u32 = 1 << TREE_DEPTH; // 4,096 anonymous members per census
+pub const LEAF_CHUNK_SIZE: u32 = 128; // 128 leaves per Persistent entry -> 32 chunks max (< 100 Soroban footprint limit)
 pub const ROOT_HISTORY_SIZE: u32 = 32;
 pub const EXPECTED_IC_LEN: u32 = 5; // IC_0 + 4 public inputs
+
+pub const MAX_TITLE_BYTES: u32 = 200;
+pub const MAX_DESCRIPTION_BYTES: u32 = 2_048;
+pub const MIN_DURATION_ADMIN_SECS: u64 = 600; // 10 min default floor in AdminGated
+pub const MIN_DURATION_SANDBOX_SECS: u64 = 60; // 1 min floor in OpenSandbox
+pub const DEFAULT_MAX_DURATION_SECS: u64 = 2_592_000; // 30 days max voting window
+pub const HARD_MAX_DURATION_SECS: u64 = 7_776_000; // 90 days absolute ceiling
+pub const DEFAULT_SANDBOX_MAX_GRANT: i128 = 10_000_000_000; // 1,000 XLM per OpenSandbox proposal
 
 pub const VOTE_AGAINST: u32 = 0;
 pub const VOTE_FOR: u32 = 1;
@@ -16,6 +25,18 @@ pub enum ProposalStatus {
     Active = 0,
     Executed = 1,
     Defeated = 2,
+    Cancelled = 3,
+    Claimable = 4,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GovernancePolicy {
+    pub min_quorum: u32,
+    pub min_duration_secs: u64,
+    pub max_duration_secs: u64,
+    /// Maximum SEP-41 token amount per proposal (`0` = no per-proposal cap beyond `available_amount`).
+    pub max_grant_amount: i128,
 }
 
 #[contracttype]
@@ -51,6 +72,7 @@ pub struct Proposal {
     pub amount: i128,
     pub external_nullifier: U256,
     pub snapshot_root: U256,
+    pub snapshot_member_count: u32,
     pub created_at: u64,
     pub deadline: u64,
     pub quorum: u32,

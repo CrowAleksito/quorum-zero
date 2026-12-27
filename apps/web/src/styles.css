@@ -174,7 +174,7 @@ a:hover {
 }
 
 .tab-btn {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
@@ -363,6 +363,18 @@ a:hover {
   background: rgba(244, 63, 94, 0.14);
   color: #fb7185;
   border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
+.badge-cancelled {
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.badge-claimable {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
 }
 
 .grid-2 {

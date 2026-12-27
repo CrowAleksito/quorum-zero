@@ -14,7 +14,7 @@ interface IdentityVaultProps {
   walletAddress: string | null;
   walletSigner: TxSigner | null;
   client: QuorumZeroClient;
-  onIdentityChange: (next: QuorumIdentity) => void;
+  onIdentityChange: (next: QuorumIdentity | null) => void;
   onRegistered: () => Promise<void>;
   onEnsureWallet: () => Promise<{ address: string; signer: TxSigner }>;
 }
@@ -32,6 +32,7 @@ export function IdentityVault({
   const [importText, setImportText] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [revealNote, setRevealNote] = useState(false);
   const [lastRegTx, setLastRegTx] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -39,19 +40,34 @@ export function IdentityVault({
     ? leaves.findIndex((l) => l === identity.commitment)
     : -1;
 
+  function confirmOverwriteIfEnrolled(actionLabel: string): boolean {
+    if (leafIndex < 0) return true;
+    return globalThis.confirm(
+      `Your current ZK identity is enrolled on-chain (Leaf #${leafIndex}). Make sure you copied your qz-note-v1 secret note before continuing.\n\nProceed to ${actionLabel}?`
+    );
+  }
+
   async function handleGenerateNew() {
+    if (!confirmOverwriteIfEnrolled("replace it with a fresh note")) {
+      return;
+    }
     setLocalError(null);
     const fresh = await generateIdentity();
     onIdentityChange(fresh);
     setLastRegTx(null);
+    setRevealNote(false);
   }
 
   async function handleImport() {
     setLocalError(null);
     try {
       const parsed = await parseIdentityNote(importText);
+      if (!confirmOverwriteIfEnrolled("overwrite it with the imported note")) {
+        return;
+      }
       onIdentityChange(parsed);
       setImportText("");
+      setRevealNote(false);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
     }
@@ -59,9 +75,27 @@ export function IdentityVault({
 
   async function handleCopyNote() {
     if (!identity) return;
-    await navigator.clipboard.writeText(identity.note);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    setLocalError(null);
+    try {
+      await navigator.clipboard.writeText(identity.note);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setRevealNote(true);
+      setLocalError(
+        "Clipboard access was blocked by the browser — your secret note is revealed below so you can copy it manually."
+      );
+    }
+  }
+
+  function handleClearVault() {
+    if (!confirmOverwriteIfEnrolled("clear it from browser storage")) {
+      return;
+    }
+    onIdentityChange(null);
+    setLastRegTx(null);
+    setRevealNote(false);
+    setLocalError(null);
   }
 
   async function handleRegisterOnChain() {
@@ -96,14 +130,36 @@ export function IdentityVault({
             Your <code>(identitySecret, identityNullifier)</code> remain strictly inside browser storage. Only <code>Poseidon(secret, nullifier)</code> is registered in the on-chain Merkle census.
           </p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-sm" onClick={handleGenerateNew} disabled={busy}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            className="btn btn-sm"
+            onClick={() => void handleGenerateNew()}
+            disabled={busy}
+          >
             Generate Fresh Note
           </button>
           {identity && (
-            <button className="btn btn-sm" onClick={handleCopyNote}>
-              {copied ? "Copied Note!" : "Copy Secret Note"}
-            </button>
+            <>
+              <button
+                className="btn btn-sm"
+                onClick={() => setRevealNote((v) => !v)}
+              >
+                {revealNote ? "Hide Note" : "Reveal Note"}
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void handleCopyNote()}
+              >
+                {copied ? "Copied Note!" : "Copy Secret Note"}
+              </button>
+              <button
+                className="btn btn-danger btn-sm"
+                onClick={handleClearVault}
+                disabled={busy}
+              >
+                Clear Vault
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -111,28 +167,55 @@ export function IdentityVault({
       {localError && (
         <div className="alert-banner alert-error">
           <span>{localError}</span>
+          <button className="btn btn-sm" onClick={() => setLocalError(null)}>
+            Dismiss
+          </button>
         </div>
       )}
 
       {identity ? (
         <div className="grid-2">
           <div>
-            <div className="field-label">Poseidon Leaf Commitment (Public Census Hash)</div>
+            <div className="field-label">
+              Poseidon Leaf Commitment (Public Census Hash)
+            </div>
             <div className="mono-box">0x{identity.commitmentHex}</div>
-            <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+
+            {revealNote && (
+              <div style={{ marginTop: 10 }}>
+                <div className="field-label" style={{ color: "var(--accent-amber)" }}>
+                  Secret Recovery Note (Keep Private — Grants Voting Rights)
+                </div>
+                <div className="mono-box">{identity.note}</div>
+              </div>
+            )}
+
+            <div
+              style={{
+                marginTop: 10,
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
               {leafIndex >= 0 ? (
                 <span className="badge badge-executed">
                   Enrolled On-Chain · Leaf #{leafIndex}
                 </span>
               ) : (
                 <>
-                  <span className="badge badge-active">Not Enrolled On-Chain Yet</span>
+                  <span className="badge badge-active">
+                    Not Enrolled On-Chain Yet
+                  </span>
                   <button
                     className="btn btn-primary btn-sm"
-                    onClick={handleRegisterOnChain}
+                    onClick={() => void handleRegisterOnChain()}
                     disabled={busy}
                   >
-                    {busy ? "Enrolling on Soroban..." : "Enroll Commitment On-Chain"}
+                    {busy
+                      ? "Enrolling on Soroban..."
+                      : "Enroll Commitment On-Chain"}
                   </button>
                 </>
               )}
@@ -150,7 +233,9 @@ export function IdentityVault({
           </div>
 
           <div>
-            <div className="field-label">Import Existing `qz-note-v1` Credential</div>
+            <div className="field-label">
+              Import Existing `qz-note-v1` Credential
+            </div>
             <div style={{ display: "flex", gap: 8 }}>
               <input
                 className="input mono"
@@ -160,7 +245,7 @@ export function IdentityVault({
               />
               <button
                 className="btn btn-sm"
-                onClick={handleImport}
+                onClick={() => void handleImport()}
                 disabled={!importText.trim()}
               >
                 Import
@@ -169,9 +254,29 @@ export function IdentityVault({
           </div>
         </div>
       ) : (
-        <button className="btn btn-primary" onClick={handleGenerateNew}>
-          Initialize Local ZK Identity
-        </button>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            className="btn btn-primary"
+            onClick={() => void handleGenerateNew()}
+          >
+            Initialize Local ZK Identity
+          </button>
+          <div style={{ display: "flex", gap: 8, flex: "1 1 320px" }}>
+            <input
+              className="input mono"
+              placeholder="Or import qz-note-v1:<secretHex>:<nullifierHex>"
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+            />
+            <button
+              className="btn btn-sm"
+              onClick={() => void handleImport()}
+              disabled={!importText.trim()}
+            >
+              Import
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

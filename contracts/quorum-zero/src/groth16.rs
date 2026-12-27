@@ -50,8 +50,6 @@ pub fn decode_g1(
     if reject_infinity && arr == [0u8; 64] {
         return Err(QuorumZeroError::InvalidProofPoint);
     }
-    // Check base field bounds (< p) before invoking Soroban host functions so invalid
-    // coordinates return a clean contract error instead of trapping the VM.
     if !check_fp_limb(&arr[0..32]) || !check_fp_limb(&arr[32..64]) {
         return Err(QuorumZeroError::InvalidProofPoint);
     }
@@ -85,13 +83,27 @@ pub fn validate_verification_key(env: &Env, vk: &VerificationKey) -> Result<(), 
     if vk.ic.len() != EXPECTED_IC_LEN {
         return Err(QuorumZeroError::InvalidVerificationKey);
     }
-    decode_g1(env, &vk.alpha_g1, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
-    decode_g2(&vk.beta_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
-    decode_g2(&vk.gamma_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
-    decode_g2(&vk.delta_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+    let alpha =
+        decode_g1(env, &vk.alpha_g1, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+    let beta = decode_g2(&vk.beta_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+    let gamma =
+        decode_g2(&vk.gamma_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+    let delta =
+        decode_g2(&vk.delta_g2, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+
+    // Reject point-at-infinity for ALL IC points so no public input can ever be unbound (`0 * O = O`).
     for ic_pt in vk.ic.iter() {
-        decode_g1(env, &ic_pt, false).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
+        decode_g1(env, &ic_pt, true).map_err(|_| QuorumZeroError::InvalidVerificationKey)?;
     }
+
+    // Force Soroban host deserialization of (beta_g2, gamma_g2, delta_g2) at deploy time so
+    // off-curve or wrong-subgroup G2 keys (e.g., unswapped [c0, c1] limbs) fail immediately
+    // in `__constructor` rather than trapping `cast_vote` after treasury funds are deposited.
+    let _ = env.crypto().bn254().pairing_check(
+        vec![env, alpha.clone(), alpha.clone(), alpha],
+        vec![env, beta, gamma, delta],
+    );
+
     Ok(())
 }
 

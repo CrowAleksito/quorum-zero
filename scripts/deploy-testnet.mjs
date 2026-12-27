@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -27,6 +33,7 @@ import {
   fundWithFriendbot,
   generateIdentity,
   generateVoteProof,
+  terminateProver,
 } from "../packages/sdk/dist/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -65,6 +72,24 @@ const WEB_CONFIG_PATH = path.join(
 const DOMAIN_ID = 20261229n;
 const STROOPS_PER_XLM = 10_000_000n;
 
+function assertArtifactExists(filePath, buildHint) {
+  if (!existsSync(filePath)) {
+    throw new Error(
+      `Missing required artifact: ${filePath}\nRun "${buildHint}" before deploying to Stellar Testnet.`
+    );
+  }
+}
+
+function writeRestrictedSecrets(filePath, payload) {
+  const json = JSON.stringify(payload, null, 2) + "\n";
+  writeFileSync(filePath, json, { mode: 0o600 });
+  try {
+    chmodSync(filePath, 0o600);
+  } catch {
+    // Windows ACLs ignore POSIX chmod bits; file remains gitignored locally.
+  }
+}
+
 async function submitSorobanOperation(server, keypair, operation, label) {
   const account = await server.getAccount(keypair.publicKey());
   const tx = new TransactionBuilder(account, {
@@ -83,8 +108,14 @@ async function submitSorobanOperation(server, keypair, operation, label) {
   const prepared = rpc.assembleTransaction(tx, sim).build();
   prepared.sign(keypair);
 
-  const sent = await server.sendTransaction(prepared);
-  if (sent.status === "ERROR") {
+  let sent = await server.sendTransaction(prepared);
+  let retries = 0;
+  while (sent.status === "TRY_AGAIN_LATER" && retries < 3) {
+    retries++;
+    await new Promise((r) => setTimeout(r, 1_000 * retries));
+    sent = await server.sendTransaction(prepared);
+  }
+  if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
     throw new Error(`[${label}] sendTransaction rejected: ${sent.status}`);
   }
 
@@ -121,13 +152,34 @@ async function querySacBalance(server, sacContractId, holderAddress) {
     .build();
   const sim = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim) || !sim.result?.retval) {
-    return 0n;
+    throw new Error(
+      `Failed to query SEP-41 SAC (${sacContractId}) balance for ${holderAddress}`
+    );
   }
   return BigInt(scValToNative(sim.result.retval));
 }
 
+async function ensureNativeSacDeployed(server, deployerKp, tokenSacId) {
+  try {
+    await querySacBalance(server, tokenSacId, deployerKp.publicKey());
+  } catch {
+    console.log("[1/6] Deploying wrapped Native XLM Stellar Asset Contract on Testnet...");
+    await submitSorobanOperation(
+      server,
+      deployerKp,
+      Operation.createStellarAssetContract({ asset: Asset.native() }),
+      "createStellarAssetContract(XLM)"
+    );
+  }
+}
+
 async function main() {
+  assertArtifactExists(WASM_PATH, "stellar contract build");
+  assertArtifactExists(CIRCUIT_WASM_PATH, "pnpm circuit:build");
+  assertArtifactExists(CIRCUIT_ZKEY_PATH, "pnpm circuit:build");
+
   mkdirSync(DEPLOYMENTS_DIR, { recursive: true });
+  mkdirSync(path.dirname(WEB_CONFIG_PATH), { recursive: true });
 
   const server = new rpc.Server(TESTNET_RPC_URL);
   const versionInfo = await server.getVersionInfo();
@@ -141,12 +193,24 @@ async function main() {
     `[WASM] Loaded quorum_zero.wasm (${wasmBytes.length} bytes, sha256=${localWasmSha256})`
   );
 
-  // 1. Generate and fund Testnet actor wallets via Friendbot
+  // 1. Generate actors, persist gitignored recovery secrets immediately, and fund via Friendbot
   const admin = Keypair.random();
   const memberA = Keypair.random();
   const memberB = Keypair.random();
   const memberC = Keypair.random();
   const grantRecipient = Keypair.random();
+
+  const idA = await generateIdentity();
+  const idB = await generateIdentity();
+  const idC = await generateIdentity();
+
+  const secretsPath = path.join(DEPLOYMENTS_DIR, ".secrets.json");
+  writeRestrictedSecrets(secretsPath, {
+    adminSecret: admin.secret(),
+    memberANote: idA.note,
+    memberBNote: idB.note,
+    memberCNote: idC.note,
+  });
 
   console.log("[1/6] Funding 5 Testnet accounts via Friendbot...");
   await Promise.all([
@@ -158,6 +222,7 @@ async function main() {
   ]);
 
   const tokenSacId = Asset.native().contractId(Networks.TESTNET);
+  await ensureNativeSacDeployed(server, admin, tokenSacId);
   console.log(`[1/6] Native XLM SEP-41 SAC ID: ${tokenSacId}`);
 
   // 2. Upload WASM & instantiate QuorumZeroContract
@@ -168,6 +233,9 @@ async function main() {
     Operation.uploadContractWasm({ wasm: wasmBytes }),
     "uploadContractWasm"
   );
+  if (!uploadRes.returnValue) {
+    throw new Error("uploadContractWasm returned empty ScVal");
+  }
   const wasmHashBuf = Buffer.from(uploadRes.returnValue.bytes());
 
   const deployRes = await submitSorobanOperation(
@@ -187,9 +255,20 @@ async function main() {
     }),
     "createCustomContract"
   );
+  if (!deployRes.returnValue) {
+    throw new Error("createCustomContract returned empty ScVal");
+  }
 
   const contractId = Address.fromScVal(deployRes.returnValue).toString();
   console.log(`  ★ Deployed QuorumZeroContract ID: ${contractId}`);
+
+  writeRestrictedSecrets(secretsPath, {
+    contractId,
+    adminSecret: admin.secret(),
+    memberANote: idA.note,
+    memberBNote: idB.note,
+    memberCNote: idC.note,
+  });
 
   const client = new QuorumZeroClient({
     contractId,
@@ -210,10 +289,6 @@ async function main() {
 
   // 4. Register 3 anonymous member commitments into the on-chain Poseidon(2) Merkle tree
   console.log("[4/6] Enrolling 3 member commitments in on-chain Poseidon(2) Merkle tree...");
-  const idA = await generateIdentity();
-  const idB = await generateIdentity();
-  const idC = await generateIdentity();
-
   const regARes = await client.registerCommitment(
     createKeypairSigner(memberA),
     memberA.publicKey(),
@@ -243,25 +318,32 @@ async function main() {
     grantRecipient.publicKey()
   );
 
+  const grantAmountStroops = 250n * STROOPS_PER_XLM;
   const prop1Res = await client.createProposal(createKeypairSigner(memberA), {
     proposer: memberA.publicKey(),
     title: "SCF ZK Security & Audit Micro-Grant",
     description:
       "Disburse 250 XLM to the Soroban Zero-Knowledge Auditing Working Group upon anonymous committee approval.",
     recipient: grantRecipient.publicKey(),
-    amountStroops: 250n * STROOPS_PER_XLM,
+    amountStroops: grantAmountStroops,
     durationSecs: 14n * 24n * 3600n,
     quorum: 1,
     allowEarlyFinalize: true,
   });
   console.log(`  ✓ Created Proposal #${prop1Res.returnValue}: tx=${prop1Res.txHash}`);
 
+  const prop1View = await client.getProposal(prop1Res.returnValue);
   const onchainLeaves = await client.getAllLeaves();
+
+  // Cross-checks locally derived domain-bound externalNullifier against on-chain proposal.externalNullifier
   const generatedProof = await generateVoteProof({
     identity: idB,
     leaves: onchainLeaves,
+    contractId,
+    networkPassphrase: Networks.TESTNET,
     domainId: DOMAIN_ID,
     proposalId: prop1Res.returnValue,
+    externalNullifier: prop1View.externalNullifier,
     voteChoice: VoteChoice.For,
     wasmSource: CIRCUIT_WASM_PATH,
     zkeySource: CIRCUIT_ZKEY_PATH,
@@ -286,12 +368,24 @@ async function main() {
     memberC.publicKey(),
     prop1Res.returnValue
   );
+  if (finalizeRes.returnValue !== "Executed") {
+    throw new Error(
+      `Expected Proposal #1 status "Executed", got "${finalizeRes.returnValue}"`
+    );
+  }
+
   const recipientAfter = await querySacBalance(
     server,
     tokenSacId,
     grantRecipient.publicKey()
   );
-  const deltaXlm = (recipientAfter - recipientBefore) / STROOPS_PER_XLM;
+  const deltaStroops = recipientAfter - recipientBefore;
+  if (deltaStroops !== grantAmountStroops) {
+    throw new Error(
+      `SEP-41 payout mismatch: expected +${grantAmountStroops} stroops, got +${deltaStroops}`
+    );
+  }
+  const deltaXlm = deltaStroops / STROOPS_PER_XLM;
   console.log(
     `  ✓ Proposal #1 finalized (${finalizeRes.returnValue}) — Recipient received +${deltaXlm} XLM! tx=${finalizeRes.txHash}`
   );
@@ -373,20 +467,7 @@ async function main() {
   writeFileSync(path.join(DEPLOYMENTS_DIR, "testnet.json"), manifestJson);
   writeFileSync(WEB_CONFIG_PATH, manifestJson);
 
-  // Local gitignored recovery secrets (never committed)
-  writeFileSync(
-    path.join(DEPLOYMENTS_DIR, ".secrets.json"),
-    JSON.stringify(
-      {
-        adminSecret: admin.secret(),
-        memberANote: idA.note,
-        memberBNote: idB.note,
-        memberCNote: idC.note,
-      },
-      null,
-      2
-    ) + "\n"
-  );
+  await terminateProver();
 
   console.log("\n==========================================================");
   console.log("QuorumZero Live Stellar Testnet Deployment Complete!");
@@ -396,11 +477,8 @@ async function main() {
   console.log("==========================================================");
 }
 
-main()
-  .then(() => {
-    process.exit(0);
-  })
-  .catch((err) => {
-    console.error("[deploy-testnet] Fatal error:", err);
-    process.exit(1);
-  });
+main().catch(async (err) => {
+  await terminateProver().catch(() => undefined);
+  console.error("[deploy-testnet] Fatal error:", err);
+  process.exitCode = 1;
+});

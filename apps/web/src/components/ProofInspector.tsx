@@ -2,6 +2,7 @@ import type { GeneratedVoteProof } from "@quorum-zero/sdk";
 import { bigintToHex32 } from "@quorum-zero/sdk";
 import {
   shortenAddress,
+  shortenHex,
   stellarExpertAccountUrl,
   stellarExpertTxUrl,
 } from "../utils/format";
@@ -30,9 +31,11 @@ export function ProofInspector({ receipt }: ProofInspectorProps) {
       <div className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">BN254 Groth16 Proof & Zero-Link Relay Inspector</h3>
+            <h3 className="card-title">
+              BN254 Groth16 Proof &amp; Zero-Link Relay Inspector
+            </h3>
             <p className="card-desc">
-              Generate or cast an anonymous vote in the Judge Sandbox or Proposal Board to inspect live BN254 G1/G2 curve coordinates and public inputs.
+              Generate or cast an anonymous vote in the Judge Sandbox or Proposal Board to inspect live BN254 G1/G2 curve coordinates and domain-bound public inputs.
             </p>
           </div>
         </div>
@@ -40,7 +43,8 @@ export function ProofInspector({ receipt }: ProofInspectorProps) {
     );
   }
 
-  const { generated, txHash, burnerAddress, memberAddress, proposalId } = receipt;
+  const { generated, txHash, burnerAddress, memberAddress, proposalId } =
+    receipt;
 
   return (
     <div className="card card-highlight">
@@ -98,7 +102,7 @@ export function ProofInspector({ receipt }: ProofInspectorProps) {
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {shortenAddress(txHash, 12, 10)} ↗
+                    {shortenHex(txHash, 10, 8)} ↗
                   </a>
                 </div>
               )}
@@ -109,7 +113,9 @@ export function ProofInspector({ receipt }: ProofInspectorProps) {
 
       <div className="grid-2">
         <div>
-          <div className="field-label">Public Inputs (4 × canonical BN254 Fr &lt; r)</div>
+          <div className="field-label">
+            Public Inputs (4 × canonical BN254 Fr &lt; r)
+          </div>
           <div className="mono-box">
             <div>
               <strong>[0] merkleRoot:</strong> 0x

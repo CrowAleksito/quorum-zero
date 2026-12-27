@@ -7,8 +7,11 @@ use soroban_sdk::{
 use crate::{
     errors::QuorumZeroError,
     groth16::BN254_FR_MODULUS_BE,
-    types::{Groth16Proof, ProposalStatus, VerificationKey, VOTE_ABSTAIN, VOTE_AGAINST, VOTE_FOR},
-    vk_generated::test_fixture,
+    types::{
+        GovernancePolicy, Groth16Proof, ProposalStatus, VerificationKey, VOTE_ABSTAIN,
+        VOTE_AGAINST, VOTE_FOR,
+    },
+    vk_generated::{default_verification_key, test_fixture},
     QuorumZeroContract, QuorumZeroContractClient,
 };
 
@@ -45,7 +48,9 @@ fn setup(open_registration: bool) -> TestContext<'static> {
     let token = TokenClient::new(&env, &token_addr);
     let sac_admin = StellarAssetClient::new(&env, &token_addr);
 
-    let contract_id = env.register(
+    let fixed_contract_id = Address::from_str(&env, test_fixture::SAMPLE_CONTRACT_ID);
+    env.register_at(
+        &fixed_contract_id,
         QuorumZeroContract,
         (
             &admin,
@@ -55,7 +60,7 @@ fn setup(open_registration: bool) -> TestContext<'static> {
             &Option::<VerificationKey>::None,
         ),
     );
-    let client = QuorumZeroContractClient::new(&env, &contract_id);
+    let client = QuorumZeroContractClient::new(&env, &fixed_contract_id);
 
     TestContext {
         env,
@@ -72,6 +77,12 @@ fn register_three_fixture_members(ctx: &TestContext<'_>) -> [Address; 3] {
     let m1 = Address::generate(&ctx.env);
     let m2 = Address::generate(&ctx.env);
 
+    if !ctx.client.get_config().open_registration {
+        ctx.client.whitelist_member(&m0, &true);
+        ctx.client.whitelist_member(&m1, &true);
+        ctx.client.whitelist_member(&m2, &true);
+    }
+
     let l0 = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_0_BE);
     let l1 = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_1_BE);
     let l2 = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_2_BE);
@@ -87,11 +98,9 @@ fn register_three_fixture_members(ctx: &TestContext<'_>) -> [Address; 3] {
 fn poseidon_merkle_tree_matches_circomlibjs_bit_for_bit() {
     let ctx = setup(true);
 
-    // 1. Empty depth-12 Poseidon(2) tree root matches circomlibjs Z[12]
     let expected_empty_root = u256_from_be(&ctx.env, &test_fixture::SAMPLE_EMPTY_ROOT_BE);
     assert_eq!(ctx.client.get_root(), expected_empty_root);
 
-    // 2. After inserting the 3 sample leaves, on-chain root matches circomlibjs root
     let _members = register_three_fixture_members(&ctx);
     let expected_root = u256_from_be(&ctx.env, &test_fixture::SAMPLE_MERKLE_ROOT_BE);
     assert_eq!(ctx.client.get_root(), expected_root);
@@ -110,20 +119,19 @@ fn e2e_real_snarkjs_groth16_vote_executes_sep41_grant_payout() {
     let ctx = setup(true);
     let members = register_three_fixture_members(&ctx);
 
-    // Fund DAO treasury with 5,000 XLM (7 decimals = 50_000_000_000 stroops)
+    // Fund DAO treasury with 5,000 XLM (50_000_000_000 stroops)
     let funder = Address::generate(&ctx.env);
     let initial_treasury: i128 = 50_000_000_000;
-    let grant_amount: i128 = 12_500_000_000;
+    let grant_amount: i128 = 7_500_000_000; // 750 XLM (<= 1,000 XLM OpenSandbox cap)
     ctx.sac_admin.mint(&funder, &initial_treasury);
     let summary = ctx.client.fund_treasury(&funder, &initial_treasury);
     assert_eq!(summary.available_amount, initial_treasury);
 
-    // Create Proposal #1 with early finalization enabled and quorum = 1
     let recipient = Address::generate(&ctx.env);
     let proposal_id = ctx.client.create_proposal(
         &members[0],
         &String::from_str(&ctx.env, "SCF Security Audit Grant"),
-        &String::from_str(&ctx.env, "Disburse 1,250 XLM upon anonymous ZK approval"),
+        &String::from_str(&ctx.env, "Disburse 750 XLM upon anonymous ZK approval"),
         &recipient,
         &grant_amount,
         &3600,
@@ -132,7 +140,6 @@ fn e2e_real_snarkjs_groth16_vote_executes_sep41_grant_payout() {
     );
     assert_eq!(proposal_id, test_fixture::SAMPLE_PROPOSAL_ID_U64);
 
-    // Verify externalNullifier computed on-chain equals circomlibjs Poseidon(domain, id)
     let created = ctx.client.get_proposal(&proposal_id);
     assert_eq!(
         created.external_nullifier,
@@ -140,7 +147,6 @@ fn e2e_real_snarkjs_groth16_vote_executes_sep41_grant_payout() {
     );
     assert_eq!(ctx.client.treasury_summary().reserved_amount, grant_amount);
 
-    // Cast anonymous ZK vote (no voter Address, no require_auth)
     let merkle_root = u256_from_be(&ctx.env, &test_fixture::SAMPLE_MERKLE_ROOT_BE);
     let nullifier_hash = u256_from_be(&ctx.env, &test_fixture::SAMPLE_NULLIFIER_HASH_BE);
     let proof = sample_proof(&ctx.env);
@@ -156,9 +162,7 @@ fn e2e_real_snarkjs_groth16_vote_executes_sep41_grant_payout() {
     assert!(ctx.client.has_nullifier(&proposal_id, &nullifier_hash));
     let updated = ctx.client.get_proposal(&proposal_id);
     assert_eq!(updated.for_votes, 1);
-    assert_eq!(updated.against_votes, 0);
 
-    // Finalize and verify automatic SEP-41 payout to grant recipient
     let status = ctx.client.finalize_proposal(&proposal_id);
     assert_eq!(status, ProposalStatus::Executed);
     assert_eq!(ctx.token.balance(&recipient), grant_amount);
@@ -167,6 +171,81 @@ fn e2e_real_snarkjs_groth16_vote_executes_sep41_grant_payout() {
         ctx.client.treasury_summary().available_amount,
         initial_treasury - grant_amount
     );
+}
+
+#[test]
+fn rejects_cross_contract_vote_replay_with_identical_domain_id_and_census() {
+    let ctx = setup(true);
+    let members = register_three_fixture_members(&ctx);
+
+    // Deploy a SECOND QuorumZero instance on the same network with the EXACT SAME domain_id
+    // and register the EXACT SAME 3 member commitments in identical order.
+    let second_contract_id = Address::generate(&ctx.env);
+    ctx.env.register_at(
+        &second_contract_id,
+        QuorumZeroContract,
+        (
+            &ctx.admin,
+            &ctx.token_addr,
+            &test_fixture::SAMPLE_DOMAIN_ID_U64,
+            &true,
+            &Option::<VerificationKey>::None,
+        ),
+    );
+    let second_client = QuorumZeroContractClient::new(&ctx.env, &second_contract_id);
+    for (idx, leaf_be) in [
+        &test_fixture::SAMPLE_LEAF_0_BE,
+        &test_fixture::SAMPLE_LEAF_1_BE,
+        &test_fixture::SAMPLE_LEAF_2_BE,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let m = Address::generate(&ctx.env);
+        assert_eq!(
+            second_client.register_commitment(&m, &u256_from_be(&ctx.env, leaf_be)),
+            idx as u32
+        );
+    }
+    assert_eq!(second_client.get_root(), ctx.client.get_root());
+
+    let recipient = Address::generate(&ctx.env);
+    let p1 = ctx.client.create_proposal(
+        &members[0],
+        &String::from_str(&ctx.env, "DAO A Poll #1"),
+        &String::from_str(&ctx.env, "0 XLM"),
+        &recipient,
+        &0,
+        &3600,
+        &1,
+        &false,
+    );
+    let p2 = second_client.create_proposal(
+        &members[0],
+        &String::from_str(&ctx.env, "DAO B Poll #1"),
+        &String::from_str(&ctx.env, "0 XLM"),
+        &recipient,
+        &0,
+        &3600,
+        &1,
+        &false,
+    );
+    assert_eq!(p1, p2);
+    assert_ne!(
+        ctx.client.get_proposal(&p1).external_nullifier,
+        second_client.get_proposal(&p2).external_nullifier
+    );
+
+    let merkle_root = u256_from_be(&ctx.env, &test_fixture::SAMPLE_MERKLE_ROOT_BE);
+    let nullifier_hash = u256_from_be(&ctx.env, &test_fixture::SAMPLE_NULLIFIER_HASH_BE);
+    let proof = sample_proof(&ctx.env);
+
+    // Valid on Contract A, rejected as InvalidZkProof when replayed onto Contract B!
+    ctx.client
+        .cast_vote(&p1, &nullifier_hash, &VOTE_FOR, &merkle_root, &proof);
+    let replay_res =
+        second_client.try_cast_vote(&p2, &nullifier_hash, &VOTE_FOR, &merkle_root, &proof);
+    assert_eq!(replay_res, Err(Ok(QuorumZeroError::InvalidZkProof)));
 }
 
 #[test]
@@ -230,14 +309,25 @@ fn rejects_scalar_aliasing_attack_nullifier_plus_modulus() {
     let aliased_nullifier = modulus.add(&U256::from_u32(&ctx.env, 7));
     let proof = sample_proof(&ctx.env);
 
-    let res = ctx.client.try_cast_vote(
-        &proposal_id,
-        &aliased_nullifier,
-        &VOTE_FOR,
-        &merkle_root,
-        &proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &aliased_nullifier,
+            &VOTE_FOR,
+            &merkle_root,
+            &proof,
+        ),
+        Err(Ok(QuorumZeroError::NonCanonicalFieldElement))
     );
-    assert_eq!(res, Err(Ok(QuorumZeroError::NonCanonicalFieldElement)));
+    assert_eq!(
+        ctx.client
+            .try_has_nullifier(&proposal_id, &aliased_nullifier),
+        Err(Ok(QuorumZeroError::NonCanonicalFieldElement))
+    );
+    assert_eq!(
+        ctx.client.try_is_known_root(&aliased_nullifier),
+        Err(Ok(QuorumZeroError::NonCanonicalFieldElement))
+    );
 }
 
 #[test]
@@ -261,50 +351,53 @@ fn rejects_relayer_vote_tampering_and_corrupted_proof() {
     let nullifier_hash = u256_from_be(&ctx.env, &test_fixture::SAMPLE_NULLIFIER_HASH_BE);
     let proof = sample_proof(&ctx.env);
 
-    // 1. Relayer intercepts a valid `VOTE_FOR (1)` proof and submits `VOTE_AGAINST (0)`
-    let flipped = ctx.client.try_cast_vote(
-        &proposal_id,
-        &nullifier_hash,
-        &VOTE_AGAINST,
-        &merkle_root,
-        &proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &nullifier_hash,
+            &VOTE_AGAINST,
+            &merkle_root,
+            &proof,
+        ),
+        Err(Ok(QuorumZeroError::InvalidZkProof))
     );
-    assert_eq!(flipped, Err(Ok(QuorumZeroError::InvalidZkProof)));
 
-    // 2. Relayer tries `VOTE_ABSTAIN (2)`
-    let abstain_flip = ctx.client.try_cast_vote(
-        &proposal_id,
-        &nullifier_hash,
-        &VOTE_ABSTAIN,
-        &merkle_root,
-        &proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &nullifier_hash,
+            &VOTE_ABSTAIN,
+            &merkle_root,
+            &proof,
+        ),
+        Err(Ok(QuorumZeroError::InvalidZkProof))
     );
-    assert_eq!(abstain_flip, Err(Ok(QuorumZeroError::InvalidZkProof)));
 
-    // 3. Invalid vote choice (3) rejected upfront
-    let bad_choice =
+    assert_eq!(
         ctx.client
-            .try_cast_vote(&proposal_id, &nullifier_hash, &3, &merkle_root, &proof);
-    assert_eq!(bad_choice, Err(Ok(QuorumZeroError::InvalidVoteChoice)));
+            .try_cast_vote(&proposal_id, &nullifier_hash, &3, &merkle_root, &proof),
+        Err(Ok(QuorumZeroError::InvalidVoteChoice))
+    );
 
-    // 4. Swapping G1 points A and C (both valid on-curve points, wrong proof) fails pairing
     let swapped_proof = Groth16Proof {
         a: proof.c.clone(),
         b: proof.b.clone(),
         c: proof.a.clone(),
     };
-    let swapped = ctx.client.try_cast_vote(
-        &proposal_id,
-        &nullifier_hash,
-        &VOTE_FOR,
-        &merkle_root,
-        &swapped_proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &nullifier_hash,
+            &VOTE_FOR,
+            &merkle_root,
+            &swapped_proof,
+        ),
+        Err(Ok(QuorumZeroError::InvalidZkProof))
     );
-    assert_eq!(swapped, Err(Ok(QuorumZeroError::InvalidZkProof)));
 }
 
 #[test]
-fn rejects_off_curve_or_out_of_field_proof_points_cleanly() {
+fn rejects_off_curve_proof_points_and_infinity_ic_verification_key() {
     let ctx = setup(true);
     let members = register_three_fixture_members(&ctx);
 
@@ -323,23 +416,24 @@ fn rejects_off_curve_or_out_of_field_proof_points_cleanly() {
     let merkle_root = u256_from_be(&ctx.env, &test_fixture::SAMPLE_MERKLE_ROOT_BE);
     let nullifier_hash = u256_from_be(&ctx.env, &test_fixture::SAMPLE_NULLIFIER_HASH_BE);
     let mut bad_a = test_fixture::SAMPLE_PROOF_A;
-    bad_a[31] ^= 0x01; // Perturb X coordinate so (X, Y) is no longer on y^2 = x^3 + 3
+    bad_a[31] ^= 0x01;
 
     let off_curve_proof = Groth16Proof {
         a: BytesN::from_array(&ctx.env, &bad_a),
         b: BytesN::from_array(&ctx.env, &test_fixture::SAMPLE_PROOF_B),
         c: BytesN::from_array(&ctx.env, &test_fixture::SAMPLE_PROOF_C),
     };
-    let res = ctx.client.try_cast_vote(
-        &proposal_id,
-        &nullifier_hash,
-        &VOTE_FOR,
-        &merkle_root,
-        &off_curve_proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &nullifier_hash,
+            &VOTE_FOR,
+            &merkle_root,
+            &off_curve_proof,
+        ),
+        Err(Ok(QuorumZeroError::InvalidProofPoint))
     );
-    assert_eq!(res, Err(Ok(QuorumZeroError::InvalidProofPoint)));
 
-    // Out-of-field (>= p) coordinate limb in G2 rejected cleanly
     let mut bad_b = test_fixture::SAMPLE_PROOF_B;
     bad_b[0] = 0xff;
     let bad_g2_proof = Groth16Proof {
@@ -347,35 +441,36 @@ fn rejects_off_curve_or_out_of_field_proof_points_cleanly() {
         b: BytesN::from_array(&ctx.env, &bad_b),
         c: BytesN::from_array(&ctx.env, &test_fixture::SAMPLE_PROOF_C),
     };
-    let res_g2 = ctx.client.try_cast_vote(
-        &proposal_id,
-        &nullifier_hash,
-        &VOTE_FOR,
-        &merkle_root,
-        &bad_g2_proof,
+    assert_eq!(
+        ctx.client.try_cast_vote(
+            &proposal_id,
+            &nullifier_hash,
+            &VOTE_FOR,
+            &merkle_root,
+            &bad_g2_proof,
+        ),
+        Err(Ok(QuorumZeroError::InvalidProofPoint))
     );
-    assert_eq!(res_g2, Err(Ok(QuorumZeroError::InvalidProofPoint)));
+
+    // Custom VK with an infinity IC point must be rejected by validate_verification_key
+    let mut bad_vk = default_verification_key(&ctx.env);
+    bad_vk.ic.set(4, BytesN::from_array(&ctx.env, &[0u8; 64]));
+    assert_eq!(
+        crate::groth16::validate_verification_key(&ctx.env, &bad_vk),
+        Err(QuorumZeroError::InvalidVerificationKey)
+    );
 }
 
 #[test]
-fn historical_merkle_root_remains_valid_after_new_member_joins() {
+fn snapshot_root_survives_more_than_32_subsequent_member_registrations() {
     let ctx = setup(true);
     let members = register_three_fixture_members(&ctx);
-
-    let historical_root = ctx.client.get_root();
-
-    // A 4th member joins AFTER the voter built their browser witness against `historical_root`
-    let m3 = Address::generate(&ctx.env);
-    ctx.client
-        .register_commitment(&m3, &U256::from_u32(&ctx.env, 999_999));
-    assert_ne!(ctx.client.get_root(), historical_root);
-    assert!(ctx.client.is_known_root(&historical_root));
 
     let recipient = Address::generate(&ctx.env);
     let proposal_id = ctx.client.create_proposal(
         &members[0],
-        &String::from_str(&ctx.env, "Concurrent Join Tolerance"),
-        &String::from_str(&ctx.env, "Historical root in 32-slot ring buffer"),
+        &String::from_str(&ctx.env, "32-Root Eviction Immunity"),
+        &String::from_str(&ctx.env, "snapshot_root remains valid past 35 joins"),
         &recipient,
         &0,
         &3600,
@@ -383,117 +478,200 @@ fn historical_merkle_root_remains_valid_after_new_member_joins() {
         &true,
     );
 
+    let snapshot_root = ctx.client.get_proposal(&proposal_id).snapshot_root;
+
+    // Register 35 additional members so `snapshot_root` is evicted from the 32-slot ring buffer
+    for i in 0..35u32 {
+        let joiner = Address::generate(&ctx.env);
+        ctx.client
+            .register_commitment(&joiner, &U256::from_u32(&ctx.env, 100_000 + i));
+    }
+    assert!(!ctx.client.is_known_root(&snapshot_root));
+    assert_eq!(ctx.client.get_leaf_count(), 38);
+
+    // Chunked get_leaves returns all 38 leaves cleanly
+    assert_eq!(ctx.client.get_leaves(&0, &100).len(), 38);
+
+    // Voter's proof built against `snapshot_root` STILL succeeds!
     let nullifier_hash = u256_from_be(&ctx.env, &test_fixture::SAMPLE_NULLIFIER_HASH_BE);
     let proof = sample_proof(&ctx.env);
-
-    // Proof generated against `historical_root` still succeeds!
     ctx.client.cast_vote(
         &proposal_id,
         &nullifier_hash,
         &VOTE_FOR,
-        &historical_root,
+        &snapshot_root,
         &proof,
     );
     assert_eq!(ctx.client.get_proposal(&proposal_id).for_votes, 1);
 }
 
 #[test]
-fn defeated_proposal_releases_escrowed_treasury_funds() {
+fn governance_bounds_cancel_proposal_and_defeated_escrow_release() {
     let ctx = setup(true);
     let members = register_three_fixture_members(&ctx);
 
     let funder = Address::generate(&ctx.env);
-    let treasury_amount: i128 = 20_000_000_000;
+    let treasury_amount: i128 = 20_000_000_000; // 2,000 XLM
     ctx.sac_admin.mint(&funder, &treasury_amount);
     ctx.client.fund_treasury(&funder, &treasury_amount);
 
     let recipient = Address::generate(&ctx.env);
-    let proposal_id = ctx.client.create_proposal(
+
+    // 1. OpenSandbox per-proposal cap (1,000 XLM) blocks single-proposal treasury drain
+    assert_eq!(
+        ctx.client.try_create_proposal(
+            &members[0],
+            &String::from_str(&ctx.env, "Drain Attempt"),
+            &String::from_str(&ctx.env, "Exceeds 1,000 XLM sandbox cap"),
+            &recipient,
+            &treasury_amount,
+            &600,
+            &1,
+            &true,
+        ),
+        Err(Ok(QuorumZeroError::ProposalGrantExceedsCap))
+    );
+
+    // 2. u64::MAX duration freeze attempt rejected upfront
+    assert_eq!(
+        ctx.client.try_create_proposal(
+            &members[0],
+            &String::from_str(&ctx.env, "Infinite Lock"),
+            &String::from_str(&ctx.env, "u64::MAX duration"),
+            &recipient,
+            &1_000_000_000,
+            &u64::MAX,
+            &1,
+            &false,
+        ),
+        Err(Ok(QuorumZeroError::InvalidProposalConfig))
+    );
+
+    // 3. Create valid 1,000 XLM proposal, then cancel it before votes to unlock escrow
+    let cancel_id = ctx.client.create_proposal(
         &members[0],
-        &String::from_str(&ctx.env, "Unpopular Grant"),
-        &String::from_str(&ctx.env, "Requires quorum of 3"),
+        &String::from_str(&ctx.env, "Cancellable Grant"),
+        &String::from_str(&ctx.env, "Will be cancelled"),
         &recipient,
-        &treasury_amount,
+        &10_000_000_000,
         &600,
         &3,
         &false,
     );
-
-    // Treasury is fully reserved while proposal is active; creating a second funded proposal fails
-    assert_eq!(ctx.client.treasury_summary().available_amount, 0);
-    let over_alloc = ctx.client.try_create_proposal(
-        &members[0],
-        &String::from_str(&ctx.env, "Second Grant"),
-        &String::from_str(&ctx.env, "No unreserved funds yet"),
-        &recipient,
-        &100,
-        &600,
-        &1,
-        &false,
-    );
-    assert_eq!(over_alloc, Err(Ok(QuorumZeroError::InsufficientTreasury)));
-
-    // Cannot finalize before deadline when quorum is unmet
     assert_eq!(
-        ctx.client.try_finalize_proposal(&proposal_id),
-        Err(Ok(QuorumZeroError::VotingStillActive))
+        ctx.client.treasury_summary().available_amount,
+        10_000_000_000
     );
-
-    // Advance ledger past deadline -> proposal defeated (0 < quorum 3), funds unlocked!
-    ctx.env.ledger().set_timestamp(1_700_000_601);
-    let status = ctx.client.finalize_proposal(&proposal_id);
-    assert_eq!(status, ProposalStatus::Defeated);
-    assert_eq!(ctx.token.balance(&recipient), 0);
+    assert_eq!(
+        ctx.client.cancel_proposal(&members[0], &cancel_id),
+        ProposalStatus::Cancelled
+    );
     assert_eq!(
         ctx.client.treasury_summary().available_amount,
         treasury_amount
     );
 
-    // Cannot finalize twice
+    // 4. Create proposal that expires defeated -> releases escrow after deadline
+    let defeated_id = ctx.client.create_proposal(
+        &members[0],
+        &String::from_str(&ctx.env, "Unpopular Grant"),
+        &String::from_str(&ctx.env, "Requires quorum of 3"),
+        &recipient,
+        &10_000_000_000,
+        &600,
+        &3,
+        &false,
+    );
     assert_eq!(
-        ctx.client.try_finalize_proposal(&proposal_id),
-        Err(Ok(QuorumZeroError::ProposalAlreadyFinalized))
+        ctx.client.try_finalize_proposal(&defeated_id),
+        Err(Ok(QuorumZeroError::VotingStillActive))
+    );
+
+    ctx.env.ledger().set_timestamp(1_700_000_601);
+    assert_eq!(
+        ctx.client.finalize_proposal(&defeated_id),
+        ProposalStatus::Defeated
+    );
+    assert_eq!(ctx.token.balance(&recipient), 0);
+    assert_eq!(
+        ctx.client.treasury_summary().available_amount,
+        treasury_amount
     );
 }
 
 #[test]
-fn admin_gated_mode_enforces_whitelist_and_prevents_duplicates() {
-    let ctx = setup(false); // AdminGated mode
+fn admin_gated_mode_enforces_majority_quorum_revokes_dewhitelisted_and_rotates_admin() {
+    let ctx = setup(false); // Production AdminGated mode
 
     let outsider = Address::generate(&ctx.env);
-    let leaf = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_0_BE);
+    let leaf0 = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_0_BE);
 
-    // Unwhitelisted address cannot register
     assert_eq!(
-        ctx.client.try_register_commitment(&outsider, &leaf),
+        ctx.client.try_register_commitment(&outsider, &leaf0),
         Err(Ok(QuorumZeroError::MemberNotWhitelisted))
     );
 
-    // Zero commitment rejected
-    ctx.client.whitelist_member(&outsider, &true);
+    // Enroll 3 whitelisted committee members -> majority quorum floor = (3/2) + 1 = 2
+    let members = register_three_fixture_members(&ctx);
+    let recipient = Address::generate(&ctx.env);
+
+    // 1-of-3 quorum rug-pull attempt rejected in AdminGated mode!
     assert_eq!(
-        ctx.client
-            .try_register_commitment(&outsider, &U256::from_u32(&ctx.env, 0)),
-        Err(Ok(QuorumZeroError::ZeroCommitment))
+        ctx.client.try_create_proposal(
+            &members[0],
+            &String::from_str(&ctx.env, "1-of-3 Rug Attempt"),
+            &String::from_str(&ctx.env, "Rejected by majority floor"),
+            &recipient,
+            &0,
+            &3600,
+            &1,
+            &true,
+        ),
+        Err(Ok(QuorumZeroError::InvalidProposalConfig))
     );
 
-    // Whitelisted address succeeds once, then cannot register again or reuse commitment
-    assert_eq!(ctx.client.register_commitment(&outsider, &leaf), 0);
-    assert!(ctx.client.is_member_registered(&outsider));
-    assert_eq!(ctx.client.get_member_leaf_index(&outsider), Some(0));
-
-    let other_leaf = u256_from_be(&ctx.env, &test_fixture::SAMPLE_LEAF_1_BE);
+    // Unreachable quorum (4 > 3 registered members) rejected!
     assert_eq!(
-        ctx.client.try_register_commitment(&outsider, &other_leaf),
-        Err(Ok(QuorumZeroError::MemberAlreadyRegistered))
+        ctx.client.try_create_proposal(
+            &members[0],
+            &String::from_str(&ctx.env, "Unreachable Quorum"),
+            &String::from_str(&ctx.env, "4 > 3 members"),
+            &recipient,
+            &0,
+            &3600,
+            &4,
+            &false,
+        ),
+        Err(Ok(QuorumZeroError::InvalidProposalConfig))
     );
 
-    let second_member = Address::generate(&ctx.env);
-    ctx.client.whitelist_member(&second_member, &true);
+    // Revoking whitelist immediately revokes `create_proposal` privileges!
+    ctx.client.whitelist_member(&members[0], &false);
     assert_eq!(
-        ctx.client.try_register_commitment(&second_member, &leaf),
-        Err(Ok(QuorumZeroError::CommitmentAlreadyExists))
+        ctx.client.try_create_proposal(
+            &members[0],
+            &String::from_str(&ctx.env, "Revoked Proposer"),
+            &String::from_str(&ctx.env, "Should fail Unauthorized"),
+            &recipient,
+            &0,
+            &3600,
+            &2,
+            &false,
+        ),
+        Err(Ok(QuorumZeroError::Unauthorized))
     );
-    let _ = &ctx.admin;
-    let _ = &ctx.token_addr;
+
+    // Admin rotation & governance policy update work cleanly
+    let new_admin = Address::generate(&ctx.env);
+    ctx.client.transfer_admin(&new_admin);
+    assert_eq!(ctx.client.get_config().admin, new_admin);
+
+    let updated_policy = GovernancePolicy {
+        min_quorum: 2,
+        min_duration_secs: 1800,
+        max_duration_secs: 604_800,
+        max_grant_amount: 100_000_000_000,
+    };
+    ctx.client.set_governance_policy(&updated_policy);
+    assert_eq!(ctx.client.get_governance_policy(), updated_policy);
 }

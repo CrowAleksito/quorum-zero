@@ -10,13 +10,21 @@
   },
   "scripts": {
     "circuit:build": "node scripts/build-circuit.mjs",
-    "contract:test": "cargo test --manifest-path Cargo.toml",
+    "contract:test": "cargo test --manifest-path Cargo.toml --locked",
     "sdk:build": "pnpm --filter @quorum-zero/sdk build",
     "sdk:test": "pnpm --filter @quorum-zero/sdk test",
-    "web:dev": "pnpm --filter @quorum-zero/web dev",
-    "web:build": "pnpm --filter @quorum-zero/web build",
-    "typecheck": "pnpm -r typecheck",
-    "deploy:testnet": "node scripts/deploy-testnet.mjs"
+    "web:dev": "pnpm run sdk:build && pnpm --filter @quorum-zero/web dev",
+    "web:build": "pnpm run sdk:build && pnpm --filter @quorum-zero/web build",
+    "typecheck": "pnpm run sdk:build && pnpm -r typecheck",
+    "deploy:testnet": "pnpm run sdk:build && node scripts/deploy-testnet.mjs"
+  },
+  "pnpm": {
+    "overrides": {
+      "toml": ">=5.0.1",
+      "ws": ">=8.23.1",
+      "underscore": ">=1.13.8",
+      "semver": ">=7.8.6"
+    }
   },
   "devDependencies": {
     "@stellar/stellar-sdk": "^14.6.1",
