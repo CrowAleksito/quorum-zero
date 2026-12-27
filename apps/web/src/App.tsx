@@ -180,7 +180,7 @@ export function App() {
 
           {walletAddress ? (
             <span className="protocol-pill" style={{ padding: "7px 13px" }}>
-              {walletMode === "freighter" ? "Freighter" : "Instant Testnet"}:{" "}
+              {walletMode === "freighter" ? "Varial / Freighter" : "Instant Testnet"}:{" "}
               {shortenAddress(walletAddress)}
             </span>
           ) : (
@@ -197,7 +197,7 @@ export function App() {
                 onClick={() => void handleConnectFreighter()}
                 disabled={walletBusy}
               >
-                Connect Freighter
+                Connect Varial / Freighter
               </button>
             </>
           )}
