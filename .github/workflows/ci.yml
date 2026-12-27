@@ -29,11 +29,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Unit & E2E Groth16 + Poseidon tests
         run: cargo test --locked --all-targets
-      - name: Build release WASM (< 64 KB check)
+      - name: Install Stellar CLI v30.0.1 & Build Soroban WASM (< 64 KB check)
         run: |
-          cargo build --locked --target wasm32v1-none --release
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+          stellar --version
+          stellar contract build
           SIZE=$(wc -c < target/wasm32v1-none/release/quorum_zero.wasm)
-          echo "WASM size: ${SIZE} bytes"
+          echo "Optimized Soroban P30 WASM size: ${SIZE} bytes"
           test "${SIZE}" -lt 65536
 
   sdk-and-web:
