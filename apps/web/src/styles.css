@@ -138,8 +138,10 @@ body {
     linear-gradient(to bottom, var(--bg-grid-line) 1px, transparent 1px);
   background-size:
     100% 100%,
+    100% 100%,
     64px 64px,
     64px 64px;
+  background-repeat: no-repeat, no-repeat, repeat, repeat;
   color: var(--text-primary);
   font-family: var(--font-sans);
   line-height: 1.55;
